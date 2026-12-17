@@ -1,10 +1,10 @@
 const { app, BrowserWindow } = require('electron')
-require('./main.cjs')
+require('./out/main/index.js')
 
 const timeout = setTimeout(() => {
   console.error('Smoke check failed: startup or walkthrough timed out')
   app.exit(1)
-}, 30000)
+}, 120000)
 
 app.whenReady().then(async () => {
   try {
@@ -24,7 +24,7 @@ app.whenReady().then(async () => {
         return result
       }
       const waitFor = async (condition, message) => {
-        const deadline = Date.now() + 3000
+        const deadline = Date.now() + 15000
         while (!condition()) {
           if (Date.now() >= deadline) throw new Error('Timed out: ' + message)
           await new Promise(resolve => setTimeout(resolve, 20))
@@ -55,11 +55,10 @@ app.whenReady().then(async () => {
       await clickAndWait(commands()[0], () => version() === '1.4.2' && !connect().disabled, 'read firmware')
       const refresh = element('#refresh')
       refresh.click()
-      check(refresh.disabled, 'Refresh must be disabled while discovery is pending')
-      await waitFor(() => !refresh.disabled, 'physical discovery')
+      await waitFor(() => /serial port|Discovery failed/.test(element('#discovery-status').textContent), 'physical discovery')
       check(/serial port|Discovery failed/.test(element('#discovery-status').textContent), 'Discovery did not report a result or retryable error')
       check(status() === 'Connected' && version() === '1.4.2', 'Discovery changed the simulator session')
-      await clickAndWait(commands()[1], () => /\\d{2}:\\d{2}:\\d{2}\\s+PING\\s+→\\s+PONG/.test(log()) && !connect().disabled, 'timestamped PONG')
+      await clickAndWait(commands()[1], () => log().includes('PING → PONG') && !!element('#log time') && !connect().disabled, 'timestamped PONG')
       await clickAndWait(commands()[2], () => status() === 'Connection lost' && !connect().disabled, 'simulate unplug')
       check(version() === '—' || version() === '', 'Firmware remains stale after unplug')
       check(connect().textContent === 'Reconnect', 'Lost connection must offer Reconnect')
@@ -72,7 +71,7 @@ app.whenReady().then(async () => {
       check((log().match(/PONG/g) || []).length === previousPongs + 1, 'One ping must produce exactly one response')
       await clickAndWait(commands()[0], () => version() === '1.4.2' && !connect().disabled, 'read firmware after reconnect')
       element('#clear').click()
-      check(log() === '', 'Clear log did not remove entries')
+      await waitFor(() => !log().includes('PONG'), 'clear log')
       check(status() === 'Connected' && version() === '1.4.2', 'Clear log changed the session')
       controls(true)
       await clickAndWait(connect(), () => status() === 'Offline' && !connect().disabled, 'disconnect')

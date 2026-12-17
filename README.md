@@ -1,25 +1,32 @@
 # PortScope
-AI-assisted Electron portfolio prototype with a simulated serial device and read-only serial port discovery. Discovery does not open ports or communicate with hardware. No firmware writes, installer or signing. Uses plain JavaScript so the IPC flow is easy to follow.
+
+An AI-assisted Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, installers, signing and automatic updates are not implemented.
 
 ## Run
-Extract the whole archive. Open the folder containing package.json. For a quick browser preview open index.html. For Electron use Node.js 24 and npm with internet access.
 
-    npm ci
-    npm test
-    npm run smoke
-    npm start
+Use Node.js 24 and npm. In PowerShell, use `npm.cmd` in place of `npm` if script execution is restricted.
 
-The first launch may download Electron. In Windows PowerShell use npm.cmd if script execution is restricted.
+```text
+npm ci
+npm run dev       # Electron development mode
+npm start         # build and launch Electron
+npm run preview   # browser-only simulator preview
+npm test
+npm run typecheck
+npm run build
+npm run smoke     # builds, then runs the Electron walkthrough
+```
 
-## Try it
-Connect, read version (1.4.2), ping (PONG), simulate unplug. Check that the firmware clears and commands become unavailable. Reconnect and read again.
+The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
 
-## Follow a click
-ui.js calls the narrow bridge in preload.cjs. main.cjs checks the caller and command and calls the simulator in device.js. The result goes back to ui.js for display. The browser preview uses device.js directly and bypasses IPC; physical discovery is unavailable there.
+## Architecture
 
-Refresh Devices invokes listPorts through preload. Main validates the requesting frame and arguments, then the separate serial-discovery.cjs service lazily loads serialport and calls its list method. It returns only the path and available manufacturer, vendor ID, product ID and friendly name, deduplicated by path. Missing fields are omitted. Names and paths are rendered as text. A failed refresh keeps prior results marked stale; retry with Refresh Devices. Serialport uses native bindings; `npm ci` installs its platform-appropriate binding. A missing or incompatible binding produces a retryable discovery error without disabling the simulator. Metadata availability varies by operating system and driver.
+`src/main` owns IPC and read-only discovery; the native serialport module is loaded lazily and is external to renderer bundles. `src/preload` exposes only typed simulator actions and listPorts. Main validates the requesting frame and arguments. React in `src/renderer` uses those methods; `src/shared` contains contracts and simulator logic. In a browser the renderer uses a local simulator only. Discovery filters metadata, deduplicates paths and coalesces concurrent calls. Failed refreshes retain stale results. UI strings are rendered as text. Simulator logs stay local, contain no physical identifiers and are limited to 500 entries.
 
-`npm test` runs simulator and mocked discovery tests. `npm run smoke` launches Electron and checks the simulator walkthrough and a real discovery attempt through UI clicks, preload and main; it exits nonzero on assertion failure or timeout. Discovery errors are an expected, retryable outcome of the smoke check, not proof that native discovery works. It requires a working desktop session. No test opens a physical port. Packaging and signed builds have not been implemented or verified.
+To follow a click: React invokes the preload method, preload invokes the specific IPC channel, main validates the request and calls its simulator or discovery service, then returns the result for React to render. Context isolation and sandboxing are enabled, Node integration is disabled and navigation is restricted.
 
-## Verify discovery on Windows
-Run `npm start`, select Refresh Devices, and compare the reported COM paths with Windows Device Manager under **Ports (COM & LPT)**. Refresh before and after attaching a known serial adapter and compare the changes. Device Manager may group devices differently and metadata can be missing. Redact identifiers before sharing evidence. Discovery does not establish that a port can be opened or that USB control transfers work. Hardware attachment has not been verified as part of this implementation; macOS and Linux are also unverified.
+On desktop, PortScope starts a read-only discovery refresh at launch; Refresh devices retries it. The sidebar collapse preference and theme are stored locally. The console can be collapsed and resized by dragging its top edge or focusing the resize separator and pressing the up/down arrow keys. Console filtering and copying operate on the visible events.
+
+## Manual check
+
+Connect SIM-01, read version, ping, simulate unplug and reconnect; firmware remains blank until read again. Refresh physical devices and compare COM paths against Windows Device Manager under **Ports (COM & LPT)** before and after attaching a known adapter. Redact identifiers before sharing evidence. Enumeration does not prove that a port can be opened. Metadata varies by driver and platform. macOS and Linux and hardware attachment remain unverified; no signed package has been built.
