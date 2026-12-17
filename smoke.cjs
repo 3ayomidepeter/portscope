@@ -1,19 +1,89 @@
-const {app,BrowserWindow}=require('electron')
+const { app, BrowserWindow } = require('electron')
 require('./main.cjs')
-app.whenReady().then(async()=>{
- const w=BrowserWindow.getAllWindows()[0]
- w.webContents.once('did-finish-load',async()=>{
- try {
- console.log(await w.webContents.executeJavaScript(`(async()=>{
- if(!window.portScope)throw Error("no bridge")
- for(const action of ['connect','VERSION','PING','drop','connect','VERSION']){
- const b=document.querySelector('[data-action="'+action+'"]')
- if(b.disabled) throw Error(action)
- await b.onclick()
- }
- return document.body.innerText
- })()`))
- app.exit(0)
- }catch(e){console.error(e);app.exit(1)}
- })
+
+const timeout = setTimeout(() => {
+  console.error('Smoke check failed: startup or walkthrough timed out')
+  app.exit(1)
+}, 30000)
+
+app.whenReady().then(async () => {
+  try {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (!window) throw new Error('Application window was not created')
+    if (window.webContents.isLoadingMainFrame()) {
+      await new Promise((resolve, reject) => {
+        window.webContents.once('did-finish-load', resolve)
+        window.webContents.once('did-fail-load', (_event, code, description) => reject(new Error(`Window failed to load: ${code} ${description}`)))
+      })
+    }
+    await window.webContents.executeJavaScript(`(async () => {
+      const check = (condition, message) => { if (!condition) throw new Error(message) }
+      const element = selector => {
+        const result = document.querySelector(selector)
+        check(result, 'Missing control: ' + selector)
+        return result
+      }
+      const waitFor = async (condition, message) => {
+        const deadline = Date.now() + 3000
+        while (!condition()) {
+          if (Date.now() >= deadline) throw new Error('Timed out: ' + message)
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      }
+      const status = () => element('#status').textContent
+      const version = () => element('#version').textContent
+      const log = () => element('#log').textContent
+      const connect = () => element('#connect')
+      const commands = () => ['VERSION', 'PING', 'drop'].map(action => element('[data-action="' + action + '"]'))
+      const controls = online => {
+        check(!connect().disabled, 'Connect/disconnect should be enabled')
+        commands().forEach(button => check(button.disabled !== online, button.textContent + ' has incorrect disabled state'))
+      }
+      const clickAndWait = async (button, condition, message) => {
+        check(!button.disabled, message + ': button is disabled')
+        button.click()
+        await waitFor(condition, message)
+      }
+      check(window.portScope && typeof window.portScope.send === 'function', 'Electron bridge is missing')
+      check(element('#mode').textContent === 'Electron · Simulator', 'Browser fallback is active or simulator mode is missing')
+      check(status() === 'Offline' && (version() === '—' || version() === ''), 'Initial state must be offline with no firmware')
+      check(connect().textContent === 'Connect', 'Initial action must be Connect')
+      controls(false)
+      await clickAndWait(connect(), () => status() === 'Connected' && !connect().disabled, 'connect')
+      check(connect().textContent === 'Disconnect', 'Connected action must be Disconnect')
+      controls(true)
+      await clickAndWait(commands()[0], () => version() === '1.4.2' && !connect().disabled, 'read firmware')
+      await clickAndWait(commands()[1], () => /\\d{2}:\\d{2}:\\d{2}\\s+PING\\s+→\\s+PONG/.test(log()) && !connect().disabled, 'timestamped PONG')
+      await clickAndWait(commands()[2], () => status() === 'Connection lost' && !connect().disabled, 'simulate unplug')
+      check(version() === '—' || version() === '', 'Firmware remains stale after unplug')
+      check(connect().textContent === 'Reconnect', 'Lost connection must offer Reconnect')
+      controls(false)
+      await clickAndWait(connect(), () => status() === 'Connected' && !connect().disabled, 'reconnect')
+      check(version() === '—' || version() === '', 'Reconnect must not restore stale firmware')
+      controls(true)
+      const previousPongs = (log().match(/PONG/g) || []).length
+      await clickAndWait(commands()[1], () => (log().match(/PONG/g) || []).length > previousPongs && !connect().disabled, 'ping after reconnect')
+      check((log().match(/PONG/g) || []).length === previousPongs + 1, 'One ping must produce exactly one response')
+      await clickAndWait(commands()[0], () => version() === '1.4.2' && !connect().disabled, 'read firmware after reconnect')
+      element('#clear').click()
+      check(log() === '', 'Clear log did not remove entries')
+      check(status() === 'Connected' && version() === '1.4.2', 'Clear log changed the session')
+      controls(true)
+      await clickAndWait(connect(), () => status() === 'Offline' && !connect().disabled, 'disconnect')
+      check(version() === '—' || version() === '', 'Disconnect did not clear firmware')
+      check(connect().textContent === 'Connect', 'Offline action must be Connect')
+      controls(false)
+    })()`)
+    console.log('Electron simulator walkthrough passed')
+    clearTimeout(timeout)
+    app.exit(0)
+  } catch (error) {
+    console.error('Smoke check failed:', error)
+    clearTimeout(timeout)
+    app.exit(1)
+  }
+}).catch(error => {
+  console.error('Smoke check failed during startup:', error)
+  clearTimeout(timeout)
+  app.exit(1)
 })
