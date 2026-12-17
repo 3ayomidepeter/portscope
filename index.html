@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PortScope</title><link rel="stylesheet" href="style.css">
+<script defer src="device.js"></script><script defer src="ui.js"></script></head>
+<body><header><strong><b>∿</b> PortScope</strong><small id="mode">Simulator</small></header>
+<main><section><div class="row"><div><small>Virtual serial device</small><h1>Field sensor <span>SIM-01</span></h1></div>
+<button id="connect" data-action="connect">Connect</button></div>
+<div class="row stats"><div><small>Connection</small><output id="status">Offline</output></div>
+<div><small>Firmware</small><output id="version">—</output></div>
+<div><small>Transport</small><output>Simulation</output></div></div></section>
+<div class="row"><h2>Session log</h2><button id="clear">Clear log</button></div>
+<div id="log" role="log">Ready. Connect to SIM-01 to begin.</div>
+<footer><button data-action="VERSION" disabled>Read version</button>
+<button data-action="PING" disabled>Ping</button>
+<button data-action="drop" disabled>Simulate unplug</button></footer></main></body></html>
