@@ -16,7 +16,7 @@ app.whenReady().then(async () => {
         window.webContents.once('did-fail-load', (_event, code, description) => reject(new Error(`Window failed to load: ${code} ${description}`)))
       })
     }
-    await window.webContents.executeJavaScript(`(async () => {
+    const discoveryResult = await window.webContents.executeJavaScript(`(async () => {
       const check = (condition, message) => { if (!condition) throw new Error(message) }
       const element = selector => {
         const result = document.querySelector(selector)
@@ -44,7 +44,7 @@ app.whenReady().then(async () => {
         button.click()
         await waitFor(condition, message)
       }
-      check(window.portScope && typeof window.portScope.send === 'function', 'Electron bridge is missing')
+      check(window.portScope && typeof window.portScope.send === 'function' && typeof window.portScope.listPorts === 'function', 'Electron bridge is missing')
       check(element('#mode').textContent === 'Electron · Simulator', 'Browser fallback is active or simulator mode is missing')
       check(status() === 'Offline' && (version() === '—' || version() === ''), 'Initial state must be offline with no firmware')
       check(connect().textContent === 'Connect', 'Initial action must be Connect')
@@ -53,6 +53,12 @@ app.whenReady().then(async () => {
       check(connect().textContent === 'Disconnect', 'Connected action must be Disconnect')
       controls(true)
       await clickAndWait(commands()[0], () => version() === '1.4.2' && !connect().disabled, 'read firmware')
+      const refresh = element('#refresh')
+      refresh.click()
+      check(refresh.disabled, 'Refresh must be disabled while discovery is pending')
+      await waitFor(() => !refresh.disabled, 'physical discovery')
+      check(/serial port|Discovery failed/.test(element('#discovery-status').textContent), 'Discovery did not report a result or retryable error')
+      check(status() === 'Connected' && version() === '1.4.2', 'Discovery changed the simulator session')
       await clickAndWait(commands()[1], () => /\\d{2}:\\d{2}:\\d{2}\\s+PING\\s+→\\s+PONG/.test(log()) && !connect().disabled, 'timestamped PONG')
       await clickAndWait(commands()[2], () => status() === 'Connection lost' && !connect().disabled, 'simulate unplug')
       check(version() === '—' || version() === '', 'Firmware remains stale after unplug')
@@ -73,8 +79,10 @@ app.whenReady().then(async () => {
       check(version() === '—' || version() === '', 'Disconnect did not clear firmware')
       check(connect().textContent === 'Connect', 'Offline action must be Connect')
       controls(false)
+      return element('#discovery-status').textContent
     })()`)
     console.log('Electron simulator walkthrough passed')
+    console.log('Electron discovery:', discoveryResult)
     clearTimeout(timeout)
     app.exit(0)
   } catch (error) {

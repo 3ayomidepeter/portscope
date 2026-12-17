@@ -10,6 +10,9 @@
 <div class="row stats"><div><small>Connection</small><output id="status">Offline</output></div>
 <div><small>Firmware</small><output id="version">—</output></div>
 <div><small>Transport</small><output>Simulation</output></div></div></section>
+<section class="physical" aria-labelledby="physical-title"><div class="row"><div><small>Read-only discovery</small><h2 id="physical-title">Physical Devices</h2></div><button id="refresh">Refresh Devices</button></div>
+<p id="discovery-status" role="status">Select Refresh Devices to discover serial ports.</p>
+<p id="discovery-time">Last successful refresh: never</p><div id="ports"></div></section>
 <div class="row"><h2>Session log</h2><button id="clear">Clear log</button></div>
 <div id="log" role="log">Ready. Connect to SIM-01 to begin.</div>
 <footer><button data-action="VERSION" disabled>Read version</button>

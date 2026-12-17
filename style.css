@@ -15,3 +15,4 @@ h2{font-size:18px;margin:24px 0 14px}#clear{background:none;border:none;color:#5
 #log{height:clamp(130px,30vh,400px);overflow:auto;background:#101e32;border-radius:12px;padding:20px;color:#98b1cf;font:14px/1.9 monospace}
 #log div{white-space:pre-wrap;color:#9cebd9}footer{margin-top:14px;justify-content:flex-start;flex-wrap:wrap}
 [data-action=drop]{margin-left:auto;color:#ac4323}
+.physical{margin-top:20px}.physical h2{margin:6px 0}.physical p{color:#536882;font-size:14px}.port-card{border:1px solid #dfe5ef;border-radius:9px;padding:12px;margin-top:8px;overflow-wrap:anywhere;font-size:14px}.port-card strong{display:block;color:#155be0}.port-card div{margin-top:4px}button:focus-visible{outline:3px solid #155be0;outline-offset:3px}
