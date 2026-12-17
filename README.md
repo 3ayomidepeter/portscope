@@ -21,11 +21,13 @@ The browser preview is labeled Simulator and cannot discover hardware. The Elect
 
 ## Architecture
 
-`src/main` owns IPC and read-only discovery; the native serialport module is loaded lazily and is external to renderer bundles. `src/preload` exposes only typed simulator actions and listPorts. Main validates the requesting frame and arguments. React in `src/renderer` uses those methods; `src/shared` contains contracts and simulator logic. In a browser the renderer uses a local simulator only. Discovery filters metadata, deduplicates paths and coalesces concurrent calls. Failed refreshes retain stale results. UI strings are rendered as text. Simulator logs stay local, contain no physical identifiers and are limited to 500 entries.
+`src/main` owns IPC, simulator sessions and read-only discovery; the native serialport module is loaded lazily and is external to renderer bundles. `src/preload` exposes typed simulator actions, commands, settings and port listing. Main validates the requesting frame and arguments. React in `src/renderer` uses those methods; `src/shared` contains contracts and simulator logic. In a browser the renderer uses a local simulator only. Discovery filters metadata, deduplicates paths and coalesces concurrent calls. Failed refreshes retain stale results. UI strings are rendered as text. Simulator logs stay local, contain no physical identifiers and are limited to 500 entries.
 
 To follow a click: React invokes the preload method, preload invokes the specific IPC channel, main validates the request and calls its simulator or discovery service, then returns the result for React to render. Context isolation and sandboxing are enabled, Node integration is disabled and navigation is restricted.
 
 On desktop, PortScope starts a read-only discovery refresh at launch; Refresh devices retries it. The sidebar collapse preference and theme are stored locally. The console can be collapsed and resized by dragging its top edge or focusing the resize separator and pressing the up/down arrow keys. Console filtering and copying operate on the visible events.
+
+Connect SIM-01 to use the simulator command input. Supported commands are PING, VERSION, STATUS, HELP, INFO, ECHO followed by text, and UPTIME. Enter sends; the up/down arrows recall command history. ASCII/hex changes the display of retained traffic. Byte counters cover terminal UTF-8 payloads, excluding line endings and quick actions. Pause freezes the displayed snapshot while bounded logging continues. Simulation settings apply on the next connection and can simulate latency, fragments, combined replies, timeout, disconnect and connection failure. Physical serial settings are preparation only: there is no physical connect or send operation. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the actual pipeline and fixture prerequisites.
 
 ## Manual check
 
