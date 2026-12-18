@@ -6,7 +6,7 @@ import { ConnectionManager } from './services/connection-manager'
 import type { SimulationSettings } from './services/transports'
 
 function openWindow() {
-  const win = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 540, autoHideMenuBar: true,
+  const win = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 540, autoHideMenuBar: true, icon: join(__dirname, '../../assets/portscope.ico'),
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const manager = new ConnectionManager(), list = createDiscovery()
   const unsubscribeState = manager.subscribeState(state => { if (!win.webContents.isDestroyed()) win.webContents.send('simulator:state', state) })
@@ -29,7 +29,7 @@ function openWindow() {
     manager.configure(args[0] as SimulationSettings)
   })
   win.on('closed', () => { unsubscribeState(); void manager.dispose().catch(() => {}); ipcMain.removeHandler('device:action'); ipcMain.removeHandler('ports:list'); ipcMain.removeHandler('simulator:command'); ipcMain.removeHandler('simulator:settings') })
-  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 app.whenReady().then(() => { openWindow(); app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow() }) })

@@ -1,6 +1,6 @@
 # PortScope
 
-An AI-assisted Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, installers, signing and automatic updates are not implemented.
+An AI-assisted Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, signed releases and automatic updates are not implemented.
 
 ## Run
 
@@ -15,9 +15,14 @@ npm test
 npm run typecheck
 npm run build
 npm run smoke     # builds, then runs the Electron walkthrough
+npm run pack:win  # unpacked Windows x64 preview
+npm run dist:win  # unsigned NSIS installer
+npm run dist:portable # unsigned portable executable
 ```
 
 The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
+
+See [PACKAGING.md](./PACKAGING.md) for local Windows packaging, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. Local artifacts are unsigned and are not published.
 
 ## Architecture
 

@@ -1,0 +1,36 @@
+appId: com.portscope.desktop
+productName: PortScope
+directories:
+  output: release
+files:
+  - out/**/*
+  - assets/portscope.ico
+  - package.json
+asar: true
+asarUnpack:
+  - '**/*.node'
+# bindings-cpp ships a Node-API 8 Windows x64 prebuild; validate it in the packaged smoke test.
+npmRebuild: false
+win:
+  icon: assets/portscope.ico
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+nsis:
+  artifactName: 'PortScope-${version}-${arch}-setup.${ext}'
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: PortScope
+  installerIcon: assets/portscope.ico
+  uninstallerIcon: assets/portscope.ico
+  installerHeaderIcon: assets/portscope.ico
+  include: scripts/installer.nsh
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: 'PortScope-${version}-${arch}-portable.${ext}'
