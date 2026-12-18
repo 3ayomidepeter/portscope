@@ -1,6 +1,6 @@
 # PortScope
 
-An AI-assisted Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, signed releases and automatic updates are not implemented.
+An Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, signed releases and automatic updates are not implemented.
 
 ## Run
 
