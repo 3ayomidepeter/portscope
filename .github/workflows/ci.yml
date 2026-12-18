@@ -19,6 +19,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Prepare Linux Electron sandbox
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-linux-sandbox.sh
       - run: npm test
       - run: npm run typecheck
       - run: npm run build

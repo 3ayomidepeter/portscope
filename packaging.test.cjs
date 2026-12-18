@@ -148,3 +148,28 @@ test('workflow files define the expected triggers and native build matrix', () =
   assert.equal(require('./package.json').desktopName, 'com.portscope.desktop.desktop')
   assert.equal(require('./package.json').author, 'Ayomide Olowooje Peter')
 })
+
+test('Linux workflows prepare the sandbox before Electron and retain graphical native checks', () => {
+  const yaml = require('js-yaml')
+  for (const name of ['ci.yml', 'package.yml']) {
+    const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '.github', 'workflows', name), 'utf8'))
+    const steps = Object.values(workflow.jobs)[0].steps
+    const install = steps.findIndex(step => step.run === 'npm ci')
+    const setup = steps.findIndex(step => step.run === 'bash scripts/ci-linux-sandbox.sh')
+    assert.ok(install >= 0 && setup > install)
+    assert.equal(steps[setup].if, "runner.os == 'Linux'")
+    const firstElectron = steps.findIndex(step => /npm (?:test|run (?:smoke|dist:linux|verify:native))/.test(step.run || ''))
+    assert.ok(firstElectron > setup)
+    assert.ok(steps.some(step => /xvfb-run -a npm run (?:smoke|verify:native)/.test(step.run || '')))
+    assert.ok(steps.every(step => !step['continue-on-error'] && !String(step.run || '').includes('--no-sandbox')))
+  }
+  const script = fs.readFileSync(path.join(__dirname, 'scripts', 'ci-linux-sandbox.sh'), 'utf8')
+  assert.ok(script.indexOf('npx --no-install install-electron') < script.indexOf('sudo -n /usr/bin/python3'))
+  assert.ok(script.indexOf('official_helper=') < script.indexOf('sudo -n /usr/bin/python3'))
+  assert.match(script, /RUNNER_ENVIRONMENT[^\n]*github-hosted/)
+  assert.match(script, /os\.O_NOFOLLOW/)
+  assert.match(script, /os\.fchown\(fd, 0, 0\)/)
+  assert.match(script, /os\.fchmod\(fd, 0o4755\)/)
+  assert.match(script, /0:0:4755:1/)
+  assert.ok(!script.includes('--no-sandbox'))
+})

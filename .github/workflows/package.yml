@@ -33,6 +33,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Prepare Linux Electron sandbox
+        if: runner.os == 'Linux'
+        run: bash scripts/ci-linux-sandbox.sh
       - name: Check native runner architecture
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
