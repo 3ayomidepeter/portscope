@@ -24,14 +24,85 @@ test('platform checksum manifests remain separate and hash the matching artifact
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-checksum-'))
   try {
     const version = require('./package.json').version
-    const artifacts = [`PortScope-${version}-win-x64-setup.exe`, `PortScope-${version}-mac-arm64.zip`, `PortScope-${version}-linux-x64.deb`]
+    const artifacts = [`PortScope-${version}-win-x64-setup.exe`, `PortScope-${version}-mac-arm64.zip`, `PortScope-${version}-linux-amd64.deb`]
     for (const name of artifacts) fs.writeFileSync(path.join(dir, name), name)
     const write = require('./scripts/checksums.cjs')
-    write('win32', 'x64', dir); write('darwin', 'arm64', dir); write('linux', 'x64', dir)
+    write('win32', 'x64', 'nsis', [path.join(dir, artifacts[0])], dir)
+    const dmg = `PortScope-${version}-mac-arm64.dmg`
+    fs.writeFileSync(path.join(dir, dmg), dmg)
+    write('darwin', 'arm64', 'mac', [path.join(dir, artifacts[1]), path.join(dir, dmg)], dir)
+    write('linux', 'x64', 'deb', [path.join(dir, artifacts[2])], dir)
     for (const [i, manifest] of ['SHA256SUMS.txt', 'SHA256SUMS-mac-arm64.txt', 'SHA256SUMS-linux-x64.txt'].entries()) {
       const expected = crypto.createHash('sha256').update(artifacts[i]).digest('hex')
-      assert.equal(fs.readFileSync(path.join(dir, manifest), 'utf8'), `${expected}  ${artifacts[i]}\n`)
+      assert.ok(fs.readFileSync(path.join(dir, manifest), 'utf8').includes(`${expected}  ${artifacts[i]}\n`))
     }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('checksums include only current build artifacts for every supported platform and architecture', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-platforms-'))
+  try {
+    const version = require('./package.json').version, write = require('./scripts/checksums.cjs')
+    const cases = [
+      ['linux', 'x64', 'linux', [`PortScope-${version}-linux-amd64.deb`, `PortScope-${version}-linux-x86_64.AppImage`], 'SHA256SUMS-linux-x64.txt'],
+      ['linux', 'arm64', 'linux', [`PortScope-${version}-linux-arm64.deb`, `PortScope-${version}-linux-arm64.AppImage`], 'SHA256SUMS-linux-arm64.txt'],
+      ['win32', 'x64', 'windows', [`PortScope-${version}-win-x64-setup.exe`, `PortScope-${version}-win-x64-portable.exe`], 'SHA256SUMS.txt'],
+      ['win32', 'arm64', 'windows', [`PortScope-${version}-win-arm64-setup.exe`, `PortScope-${version}-win-arm64-portable.exe`], 'SHA256SUMS.txt'],
+      ['darwin', 'x64', 'mac', [`PortScope-${version}-mac-x64.dmg`, `PortScope-${version}-mac-x64.zip`], 'SHA256SUMS-mac-x64.txt'],
+      ['darwin', 'arm64', 'mac', [`PortScope-${version}-mac-arm64.dmg`, `PortScope-${version}-mac-arm64.zip`], 'SHA256SUMS-mac-arm64.txt']
+    ]
+    for (const [platform, arch, target, names, manifest] of cases) {
+      const files = names.map(name => { const file = path.join(dir, name); fs.writeFileSync(file, `payload:${name}`); return file })
+      fs.writeFileSync(path.join(dir, manifest), 'old checksum manifest\n')
+      fs.writeFileSync(path.join(dir, `PortScope-${version}-linux-x64.deb`), 'stale')
+      const output = write(platform, arch, target, [...files, path.join(dir, manifest), `${files[0]}.blockmap`], dir)
+      assert.deepEqual(new Set(output), new Set(files))
+      const lines = fs.readFileSync(path.join(dir, manifest), 'utf8').trim().split('\n')
+      assert.equal(lines.length, names.length)
+      for (const name of names) assert.ok(lines.includes(`${crypto.createHash('sha256').update(`payload:${name}`).digest('hex')}  ${name}`))
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('checksums reject missing, stale, invalid, duplicate and non-file artifacts with diagnostics', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-missing-'))
+  try {
+    const version = require('./package.json').version, write = require('./scripts/checksums.cjs')
+    const deb = path.join(dir, `PortScope-${version}-linux-amd64.deb`)
+    const image = path.join(dir, `PortScope-${version}-linux-x86_64.AppImage`)
+    fs.writeFileSync(deb, 'old deb'); fs.writeFileSync(image, 'current image')
+    const staleManifest = path.join(dir, 'SHA256SUMS-linux-x64.txt')
+    fs.writeFileSync(staleManifest, 'previous manifest')
+    assert.throws(() => write('linux', 'x64', 'linux', [image], dir), /deb artifact matching.*Current build reported:/)
+    assert.equal(fs.readFileSync(staleManifest, 'utf8'), 'previous manifest')
+    const invalid = path.join(dir, `PortScope-${version}-linux-amd64.deb.tmp`)
+    fs.writeFileSync(invalid, 'invalid')
+    assert.throws(() => write('linux', 'x64', 'linux', [image, invalid], dir), /deb artifact matching/)
+    const duplicate = path.join(dir, `PortScope-${version}-linux-x64.deb`)
+    fs.writeFileSync(duplicate, 'duplicate')
+    assert.throws(() => write('linux', 'x64', 'linux', [image, deb, duplicate], dir), /found 2/)
+    fs.unlinkSync(deb); fs.mkdirSync(deb)
+    assert.throws(() => write('linux', 'x64', 'linux', [image, deb], dir), /deb artifact matching/)
+    assert.throws(() => write('linux', 'x64', 'linux', [image, path.join(dir, 'missing.deb')], dir), /Current build reported:/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('upload staging verifies checksums and excludes stale files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-upload-'))
+  try {
+    const { stageArtifacts } = require('./scripts/stage-artifacts.cjs')
+    const name = `PortScope-${require('./package.json').version}-linux-amd64.deb`
+    fs.writeFileSync(path.join(dir, name), 'correct')
+    fs.writeFileSync(path.join(dir, 'stale.exe'), 'old')
+    const digest = crypto.createHash('sha256').update('correct').digest('hex')
+    const manifest = 'SHA256SUMS-linux-x64.txt'
+    fs.writeFileSync(path.join(dir, manifest), `${digest}  ${name}\n`)
+    const staged = stageArtifacts(dir, manifest)
+    assert.deepEqual(fs.readdirSync(staged).sort(), [name, manifest].sort())
+    fs.writeFileSync(path.join(dir, name), 'tampered')
+    assert.throws(() => stageArtifacts(dir, manifest), /Checksum mismatch/)
+    fs.writeFileSync(path.join(dir, manifest), `${digest}  ../outside\n`)
+    assert.throws(() => stageArtifacts(dir, manifest), /Invalid checksum entry/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -64,4 +135,16 @@ test('workflow files define the expected triggers and native build matrix', () =
   assert.equal(ci.permissions.contents, 'read')
   assert.equal(packaging.permissions.contents, 'read')
   assert.deepEqual(packaging.jobs.package.strategy.matrix.include.map(item => item.name), ['windows-x64', 'linux-x64', 'mac-x64', 'mac-arm64'])
+  const matrix = packaging.jobs.package.strategy.matrix.include
+  assert.equal(matrix.find(item => item.name === 'mac-x64').runner, 'macos-15-intel')
+  assert.equal(matrix.find(item => item.name === 'mac-arm64').runner, 'macos-15')
+  const upload = packaging.jobs.package.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))
+  assert.equal(upload.with.path, '${{ steps.stage.outputs.artifact_dir }}/')
+  assert.ok(packaging.jobs.package.steps.some(step => step.id === 'stage' && step.run === 'node scripts/stage-artifacts.cjs'))
+  const config = yaml.load(fs.readFileSync(path.join(__dirname, 'electron-builder.yml'), 'utf8'))
+  assert.equal(config.linux.syncDesktopName, true)
+  assert.deepEqual(config.win.target.map(item => item.target), ['nsis', 'portable'])
+  assert.ok(packaging.jobs.package.steps.some(step => step.run === 'npm run dist:windows'))
+  assert.equal(require('./package.json').desktopName, 'com.portscope.desktop.desktop')
+  assert.equal(require('./package.json').author, 'Ayomide Olowooje Peter')
 })

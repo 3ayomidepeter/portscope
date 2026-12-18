@@ -2,13 +2,41 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { version } = require('../package.json')
-module.exports = (platform, arch, dir = path.join(__dirname, '..', 'release')) => {
-const names = platform === 'win32' ? [`PortScope-${version}-win-x64-setup.exe`, `PortScope-${version}-win-x64-portable.exe`] : platform === 'darwin' ? [`PortScope-${version}-mac-${arch}.dmg`, `PortScope-${version}-mac-${arch}.zip`] : [`PortScope-${version}-linux-x64.deb`, `PortScope-${version}-linux-x64.AppImage`]
-const lines = names.filter(name => fs.existsSync(path.join(dir, name))).map(name => {
-  const digest = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex')
-  return `${digest}  ${name}`
-})
-if (!lines.length) throw Error('No artifacts found to checksum')
-const manifest = platform === 'win32' ? 'SHA256SUMS.txt' : `SHA256SUMS-${platform === 'darwin' ? 'mac' : 'linux'}-${arch}.txt`
-fs.writeFileSync(path.join(dir, manifest), lines.join('\n') + '\n')
+
+// Only paths emitted by the current electron-builder invocation are considered.
+const targets = {
+  win32: { nsis: ['setup'], portable: ['portable'], windows: ['setup', 'portable'] },
+  darwin: { mac: ['dmg', 'zip'] },
+  linux: { linux: ['deb', 'appimage'], deb: ['deb'], appimage: ['appimage'] }
+}
+const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+module.exports = (platform, arch, target, artifactPaths, dir = path.join(__dirname, '..', 'release')) => {
+  const expected = targets[platform]?.[target]
+  if (!expected || !['x64', 'arm64'].includes(arch)) throw Error(`Unsupported checksum request: ${platform}/${arch}/${target}`)
+  if (!Array.isArray(artifactPaths)) throw Error('Current build artifact paths are required')
+  const output = path.resolve(dir), prefix = `PortScope-${escape(version)}`
+  const arches = escape(arch)
+  const debArch = platform === 'linux' && arch === 'x64' ? '(?:x64|amd64)' : arches
+  const imageArch = platform === 'linux' && arch === 'x64' ? '(?:x64|x86_64)' : arches
+  const patterns = {
+    setup: new RegExp(`^${prefix}-win-${arches}-setup\\.exe$`),
+    portable: new RegExp(`^${prefix}-win-${arches}-portable\\.exe$`),
+    dmg: new RegExp(`^${prefix}-mac-${arches}\\.dmg$`),
+    zip: new RegExp(`^${prefix}-mac-${arches}\\.zip$`),
+    deb: new RegExp(`^${prefix}-linux-${debArch}\\.deb$`),
+    appimage: new RegExp(`^${prefix}-linux-${imageArch}\\.AppImage$`)
+  }
+  const discovered = artifactPaths.map(file => path.resolve(file))
+  const matched = expected.map(kind => {
+    const candidates = [...new Set(discovered.filter(file => path.dirname(file) === output && patterns[kind].test(path.basename(file))))]
+    if (candidates.length !== 1 || !fs.existsSync(candidates[0]) || !fs.lstatSync(candidates[0]).isFile()) {
+      throw Error(`Expected exactly one existing regular ${kind} artifact matching ${patterns[kind]} in ${output}; found ${candidates.length} matching paths. Current build reported: ${discovered.join(', ') || '(none)'}`)
+    }
+    return candidates[0]
+  })
+  const lines = matched.map(file => `${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}  ${path.basename(file)}`)
+  const manifest = platform === 'win32' ? 'SHA256SUMS.txt' : `SHA256SUMS-${platform === 'darwin' ? 'mac' : 'linux'}-${arch}.txt`
+  fs.writeFileSync(path.join(output, manifest), lines.join('\n') + '\n')
+  return matched
 }

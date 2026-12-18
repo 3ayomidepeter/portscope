@@ -40,11 +40,7 @@ jobs:
           node -e "if (process.arch !== process.env.EXPECTED_ARCH) throw Error('Unexpected runner architecture: ' + process.arch)"
       - name: Build Windows installer and portable
         if: matrix.platform == 'windows'
-        run: |
-          npm run dist:win
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run dist:portable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: npm run dist:windows
       - name: Build Linux packages
         if: matrix.platform == 'linux'
         run: npm run dist:linux
@@ -64,14 +60,11 @@ jobs:
           app=$(find release -type d -name PortScope.app -print -quit)
           test -n "$app"
           npm run verify:native -- "$app/Contents/Resources/app.asar/node_modules/serialport"
+      - name: Verify and stage current artifacts
+        id: stage
+        run: node scripts/stage-artifacts.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: PortScope-${{ matrix.name }}
           if-no-files-found: error
-          path: |
-            release/*.exe
-            release/*.dmg
-            release/*.zip
-            release/*.deb
-            release/*.AppImage
-            release/SHA256SUMS*.txt
+          path: ${{ steps.stage.outputs.artifact_dir }}/

@@ -1,6 +1,8 @@
 {
   "name": "portscope",
   "version": "0.1.0",
+  "author": "Ayomide Olowooje Peter",
+  "desktopName": "com.portscope.desktop.desktop",
   "private": true,
   "main": "out/main/index.js",
   "scripts": {
@@ -14,6 +16,7 @@
     "pack:win": "npm run build && node scripts/package.cjs dir",
     "dist:win": "npm run build && node scripts/package.cjs nsis",
     "dist:portable": "npm run build && node scripts/package.cjs portable",
+    "dist:windows": "npm run build && node scripts/package.cjs windows",
     "smoke:packaged": "node scripts/packaged-smoke.cjs",
     "dist:mac": "npm run build && node scripts/package.cjs mac",
     "dist:linux": "npm run build && node scripts/package.cjs linux",

@@ -18,6 +18,7 @@ npm run smoke     # builds, then runs the Electron walkthrough
 npm run pack:win  # unpacked Windows x64 preview
 npm run dist:win  # unsigned NSIS installer
 npm run dist:portable # unsigned portable executable
+npm run dist:windows # unsigned installer and portable, with a shared checksum manifest
 npm run dist:mac   # unsigned DMG and ZIP, on macOS x64 or arm64
 npm run dist:linux # DEB and AppImage, on Linux x64
 npm run dist:deb   # Debian package only

@@ -26,6 +26,7 @@ mac:
 linux:
   icon: assets/linux-icons
   category: Development
+  syncDesktopName: true
   maintainer: PortScope maintainers
   target:
     - target: deb

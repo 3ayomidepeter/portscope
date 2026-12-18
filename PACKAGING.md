@@ -16,6 +16,7 @@ npm.cmd run pack:win
 npm.cmd run smoke:packaged
 npm.cmd run dist:win
 npm.cmd run dist:portable
+npm.cmd run dist:windows # build both and checksum them together
 Get-FileHash -Algorithm SHA256 .\release\PortScope-0.1.0-win-x64-setup.exe
 Get-FileHash -Algorithm SHA256 .\release\PortScope-0.1.0-win-x64-portable.exe
 Get-Content .\release\SHA256SUMS.txt
@@ -24,6 +25,8 @@ Get-Content .\release\SHA256SUMS.txt
 Compare each `Get-FileHash` value to the matching line in `SHA256SUMS.txt`. Obtain the expected checksum through a trusted channel; a checksum accompanying a file can itself be replaced. The output directory is `release/`: `win-unpacked/` holds the unpacked application; the installer and portable executable have `setup` and `portable` suffixes. The scripts build the Electron Vite output first, do not publish, and suppress signing credential discovery for local unsigned builds. `smoke:packaged` starts the unpacked executable with a temporary isolated test profile under `release/` and uses a local debugging connection only for the test. It requires a desktop session and real read-only discovery to succeed.
 
 Windows artifact names now include `win`; older files in `release/` are not removed automatically. Check the current manifest and file names before distributing a build.
+
+Each checksum manifest contains only the requested artifacts reported by that electron-builder invocation. A single-target build replaces the manifest with that target alone; use `dist:windows` when the Windows installer and portable executable must share a manifest. A missing expected target fails the build. Linux x64 names use electron-builder's `amd64` for DEB and `x86_64` for AppImage.
 
 ## Packaging architecture and native modules
 
@@ -45,7 +48,7 @@ If packaging cannot download Electron or NSIS, check network access and proxy co
 
 Build on the target OS and CPU with Node.js 24 and `npm ci`: `npm run dist:mac` produces DMG and ZIP for the native x64 or arm64 host; `npm run dist:linux` produces x64 DEB and AppImage. `npm run dist:deb` and `npm run dist:appimage` build individual Linux targets. Debian metadata needs the actual project URL: set `PORTSCOPE_HOMEPAGE` to its HTTP(S) URL before a local DEB build. GitHub Actions supplies the real repository URL automatically. The generic package maintainer label is not an assertion of an individual's authorship; replace it with verified contact information before distribution. Linux integration uses a desktop entry and the provided icon sizes.
 
-On macOS, open the DMG or extract the ZIP and copy PortScope to Applications; remove it from Applications to uninstall. Unsigned apps may be blocked by Gatekeeper and have not been notarized. On Ubuntu, install a trusted DEB with `sudo apt install ./PortScope-0.1.0-linux-x64.deb` and remove it with `sudo apt remove portscope`. For AppImage, make the downloaded file executable and run it; delete it to remove that distribution. AppImage may require the distribution's FUSE compatibility package. These installation and removal paths are instructions, not verified results.
+On macOS, open the DMG or extract the ZIP and copy PortScope to Applications; remove it from Applications to uninstall. Unsigned apps may be blocked by Gatekeeper and have not been notarized. On Ubuntu, install a trusted DEB with `sudo apt install ./PortScope-0.1.0-linux-amd64.deb` and remove it with `sudo apt remove portscope`. For AppImage, make the downloaded file executable and run it; delete it to remove that distribution. AppImage may require the distribution's FUSE compatibility package. These installation and removal paths are instructions, not verified results.
 
 Each native host uses its matching `@serialport/bindings-cpp` Node-API prebuild, not the Windows binary. Rebuilding is disabled; if a prebuild is missing or incompatible, configure and validate a native rebuild on that target rather than shipping a different platform's binary. Packaging workflows execute `SerialPort.list()` with Electron against the packaged ASAR and unpacked native binding. This is read-only and does not open a port. `npm run verify:native -- <path-to-app.asar/node_modules/serialport>` performs the same check. The macOS and Linux packages and this packaged check still require execution on those systems.
 
