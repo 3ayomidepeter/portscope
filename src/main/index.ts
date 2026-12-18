@@ -6,7 +6,7 @@ import { ConnectionManager } from './services/connection-manager'
 import type { SimulationSettings } from './services/transports'
 
 function openWindow() {
-  const win = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 540, autoHideMenuBar: true, icon: join(__dirname, '../../assets/portscope.ico'),
+  const win = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 540, autoHideMenuBar: true, icon: join(__dirname, process.platform === 'linux' ? '../../assets/icons/256.png' : '../../assets/portscope.ico'),
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const manager = new ConnectionManager(), list = createDiscovery()
   const unsubscribeState = manager.subscribeState(state => { if (!win.webContents.isDestroyed()) win.webContents.send('simulator:state', state) })

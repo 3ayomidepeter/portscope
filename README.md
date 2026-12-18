@@ -18,11 +18,15 @@ npm run smoke     # builds, then runs the Electron walkthrough
 npm run pack:win  # unpacked Windows x64 preview
 npm run dist:win  # unsigned NSIS installer
 npm run dist:portable # unsigned portable executable
+npm run dist:mac   # unsigned DMG and ZIP, on macOS x64 or arm64
+npm run dist:linux # DEB and AppImage, on Linux x64
+npm run dist:deb   # Debian package only
+npm run dist:appimage # AppImage only
 ```
 
 The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
 
-See [PACKAGING.md](./PACKAGING.md) for local Windows packaging, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. Local artifacts are unsigned and are not published.
+See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. macOS and Linux packages require their native build hosts and have not been locally verified on this Windows machine.
 
 ## Architecture
 

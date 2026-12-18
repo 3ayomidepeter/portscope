@@ -5,12 +5,36 @@ directories:
 files:
   - out/**/*
   - assets/portscope.ico
+  - assets/icons/256.png
   - package.json
 asar: true
 asarUnpack:
   - '**/*.node'
-# bindings-cpp ships a Node-API 8 Windows x64 prebuild; validate it in the packaged smoke test.
+# Use serialport's platform-specific Node-API prebuilds; packaging scripts check the host.
 npmRebuild: false
+mac:
+  icon: assets/portscope.icns
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  identity: null
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+  artifactName: 'PortScope-${version}-mac-${arch}.${ext}'
+linux:
+  icon: assets/linux-icons
+  category: Development
+  maintainer: PortScope maintainers
+  target:
+    - target: deb
+      arch: [x64]
+    - target: AppImage
+      arch: [x64]
+  artifactName: 'PortScope-${version}-linux-${arch}.${ext}'
+deb:
+  depends: [libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0]
 win:
   icon: assets/portscope.ico
   target:
@@ -19,7 +43,7 @@ win:
     - target: portable
       arch: [x64]
 nsis:
-  artifactName: 'PortScope-${version}-${arch}-setup.${ext}'
+  artifactName: 'PortScope-${version}-win-${arch}-setup.${ext}'
   oneClick: false
   perMachine: false
   allowElevation: false
@@ -33,4 +57,4 @@ nsis:
   include: scripts/installer.nsh
   deleteAppDataOnUninstall: false
 portable:
-  artifactName: 'PortScope-${version}-${arch}-portable.${ext}'
+  artifactName: 'PortScope-${version}-win-${arch}-portable.${ext}'

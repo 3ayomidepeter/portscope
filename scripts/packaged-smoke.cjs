@@ -5,7 +5,7 @@ const path = require('node:path')
 
 const root = path.join(__dirname, '..')
 const portable = process.argv[2] === '--portable'
-const executable = portable ? path.join(root, 'release', `PortScope-${require('../package.json').version}-x64-portable.exe`) : path.join(root, 'release', 'win-unpacked', 'PortScope.exe')
+const executable = portable ? path.join(root, 'release', `PortScope-${require('../package.json').version}-win-x64-portable.exe`) : path.join(root, 'release', 'win-unpacked', 'PortScope.exe')
 if (!fs.existsSync(executable)) throw Error('The requested packaged executable is missing; build it first')
 const profile = fs.mkdtempSync(path.join(root, 'release', 'smoke-profile-'))
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -20,7 +20,8 @@ async function run(restart) {
   const child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], { env, cwd: path.dirname(executable), stdio: 'ignore', windowsHide: true })
   let exited = false, exitCode
   child.once('exit', code => { exited = true; exitCode = code })
-  const deadline = Date.now() + 60000
+  // The portable launcher must extract the app before Electron can start.
+  const deadline = Date.now() + (portable ? 240000 : 60000)
   try {
     let page
     while (Date.now() < deadline && !page) {
@@ -85,7 +86,8 @@ async function run(restart) {
     console.log(restart ? result.result.value : `Packaged simulator walkthrough passed; discovery: ${result.result.value}`)
     await call('Runtime.evaluate', { expression: 'window.close()' }).catch(() => {})
     ws.close()
-    const stop = Date.now() + 30000
+    // The portable launcher also cleans its extracted copy after the window closes.
+    const stop = Date.now() + (portable ? 120000 : 30000)
     while (!exited && Date.now() < stop) await sleep(100)
     if (!exited || exitCode !== 0) throw Error('Packaged app did not shut down cleanly')
   } finally { if (!exited) child.kill() }

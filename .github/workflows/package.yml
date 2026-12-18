@@ -1,0 +1,77 @@
+name: Package previews
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            name: windows-x64
+            platform: windows
+            arch: x64
+          - runner: ubuntu-latest
+            name: linux-x64
+            platform: linux
+            arch: x64
+          - runner: macos-15-intel
+            name: mac-x64
+            platform: mac
+            arch: x64
+          - runner: macos-14
+            name: mac-arm64
+            platform: mac
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Check native runner architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: >-
+          node -e "if (process.arch !== process.env.EXPECTED_ARCH) throw Error('Unexpected runner architecture: ' + process.arch)"
+      - name: Build Windows installer and portable
+        if: matrix.platform == 'windows'
+        run: |
+          npm run dist:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run dist:portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Linux packages
+        if: matrix.platform == 'linux'
+        run: npm run dist:linux
+      - name: Build macOS packages
+        if: matrix.platform == 'mac'
+        run: npm run dist:mac
+      - name: Verify packaged Windows native binding
+        if: matrix.platform == 'windows'
+        run: npm run verify:native -- release/win-unpacked/resources/app.asar/node_modules/serialport
+      - name: Verify packaged Linux native binding
+        if: matrix.platform == 'linux'
+        run: xvfb-run -a npm run verify:native -- release/linux-unpacked/resources/app.asar/node_modules/serialport
+      - name: Verify packaged macOS native binding
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          app=$(find release -type d -name PortScope.app -print -quit)
+          test -n "$app"
+          npm run verify:native -- "$app/Contents/Resources/app.asar/node_modules/serialport"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortScope-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+            release/*.deb
+            release/*.AppImage
+            release/SHA256SUMS*.txt

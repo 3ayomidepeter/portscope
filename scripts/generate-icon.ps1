@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $root 'assets/portscope.ico'
-$sizes = @(16, 24, 32, 48, 64, 128, 256)
+$sizes = @(16, 24, 32, 48, 64, 128, 256, 512, 1024)
 $images = @()
 foreach ($size in $sizes) {
   $bitmap = New-Object System.Drawing.Bitmap $size, $size
@@ -21,18 +21,36 @@ foreach ($size in $sizes) {
   $stream = New-Object System.IO.MemoryStream
   $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
   $images += ,$stream.ToArray()
+  $pngDir = Join-Path $root 'assets/icons'
+  New-Item -ItemType Directory -Force $pngDir | Out-Null
+  [System.IO.File]::WriteAllBytes((Join-Path $pngDir "$size.png"), $stream.ToArray())
+  $linuxDir = Join-Path $root 'assets/linux-icons'
+  New-Item -ItemType Directory -Force $linuxDir | Out-Null
+  [System.IO.File]::WriteAllBytes((Join-Path $linuxDir "${size}x${size}.png"), $stream.ToArray())
   $stream.Dispose(); $pen.Dispose(); $brush.Dispose(); $path.Dispose(); $graphics.Dispose(); $bitmap.Dispose()
 }
 $stream = [System.IO.File]::Create($output)
 $writer = New-Object System.IO.BinaryWriter $stream
-$writer.Write([UInt16]0); $writer.Write([UInt16]1); $writer.Write([UInt16]$sizes.Count)
-$offset = 6 + 16 * $sizes.Count
-for ($i = 0; $i -lt $sizes.Count; $i++) {
+$icoCount = 7
+$writer.Write([UInt16]0); $writer.Write([UInt16]1); $writer.Write([UInt16]$icoCount)
+$offset = 6 + 16 * $icoCount
+for ($i = 0; $i -lt $icoCount; $i++) {
   $dimension = if ($sizes[$i] -eq 256) { 0 } else { $sizes[$i] }
   $writer.Write([byte]$dimension); $writer.Write([byte]$dimension); $writer.Write([byte]0); $writer.Write([byte]0)
   $writer.Write([UInt16]1); $writer.Write([UInt16]32); $writer.Write([UInt32]$images[$i].Length); $writer.Write([UInt32]$offset)
   $offset += $images[$i].Length
 }
-foreach ($image in $images) { $writer.Write([byte[]]$image) }
+for ($i = 0; $i -lt $icoCount; $i++) { $writer.Write([byte[]]$images[$i]) }
 $writer.Dispose(); $stream.Dispose()
+$icns = New-Object System.IO.MemoryStream
+$icnsWriter = New-Object System.IO.BinaryWriter $icns
+function Write-BigEndian($writer, [int]$value) { $bytes = [BitConverter]::GetBytes([int]$value); [Array]::Reverse($bytes); $writer.Write($bytes) }
+$icnsWriter.Write([Text.Encoding]::ASCII.GetBytes('icns'))
+$chunks = @(@('icp4', 0), @('icp5', 2), @('icp6', 4), @('ic07', 5), @('ic08', 6), @('ic09', 7), @('ic10', 8))
+$length = 8
+foreach ($chunk in $chunks) { $length += 8 + $images[$chunk[1]].Length }
+Write-BigEndian $icnsWriter $length
+foreach ($chunk in $chunks) { $image = $images[$chunk[1]]; $icnsWriter.Write([Text.Encoding]::ASCII.GetBytes($chunk[0])); Write-BigEndian $icnsWriter ($image.Length + 8); $icnsWriter.Write([byte[]]$image) }
+[System.IO.File]::WriteAllBytes((Join-Path $root 'assets/portscope.icns'), $icns.ToArray())
+$icnsWriter.Dispose(); $icns.Dispose()
 Write-Output "Generated $output"
