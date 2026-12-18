@@ -7,7 +7,7 @@
   "main": "out/main/index.js",
   "scripts": {
     "start": "electron-vite build && electron .",
-    "test": "node --test device.test.js serial-discovery.test.js discovery-ui.test.js packaging.test.cjs linux-sandbox.test.cjs && vitest run",
+    "test": "node --test device.test.js serial-discovery.test.js discovery-ui.test.js packaging.test.cjs linux-sandbox.test.cjs update-release-server.test.cjs && vitest run",
     "smoke": "electron-vite build && electron smoke.cjs",
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",
@@ -22,7 +22,9 @@
     "dist:linux": "npm run build && node scripts/package.cjs linux",
     "dist:deb": "npm run build && node scripts/package.cjs deb",
     "dist:appimage": "npm run build && node scripts/package.cjs appimage",
-    "verify:native": "electron scripts/verify-native.cjs"
+    "verify:native": "electron scripts/verify-native.cjs",
+    "test:updates:build": "npm run build && node scripts/update-e2e-build.cjs",
+    "test:updates:integration": "node scripts/update-e2e.cjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -43,10 +45,14 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "electron-updater": "^6.8.12",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "serialport": "^13.0.0"
   },
-  "description": "Desktop serial device diagnostics and communication toolkit"
+  "description": "Desktop serial device diagnostics and communication toolkit",
+  "overrides": {
+    "semver@>=7.0.0 <7.8.6": "7.8.6"
+  }
 }

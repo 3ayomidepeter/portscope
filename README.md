@@ -1,6 +1,6 @@
 # PortScope
 
-An Electron prototype for a simulated device session and read-only serial port discovery. Discovery does not open a port or send bytes. Physical communication, USB control transfers, signed releases and automatic updates are not implemented.
+An AI-assisted Electron prototype for simulated device sessions and read-only serial port discovery. Discovery never opens a port or sends bytes. Application updates have a real main-process provider, explicit download/cancellation controls and isolated local integration tests. Production downloads and installation remain disabled pending trusted signing and release infrastructure. Physical communication and USB control transfers remain unavailable.
 
 ## Run
 
@@ -27,7 +27,7 @@ npm run dist:appimage # AppImage only
 
 The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
 
-See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. macOS and Linux packages require their native build hosts and have not been locally verified on this Windows machine.
+See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. The repository owner reported successful earlier Package previews jobs on Windows x64, Ubuntu x64, macOS Intel x64 and macOS Apple Silicon arm64. Current local Windows verification results are recorded in [PHASE_7_REPORT.md](./PHASE_7_REPORT.md); this revision has not been run in GitHub Actions or on native macOS/Linux hosts during this task.
 
 ## Architecture
 
@@ -41,4 +41,19 @@ Connect SIM-01 to use the simulator command input. Supported commands are PING, 
 
 ## Manual check
 
-Connect SIM-01, read version, ping, simulate unplug and reconnect; firmware remains blank until read again. Refresh physical devices and compare COM paths against Windows Device Manager under **Ports (COM & LPT)** before and after attaching a known adapter. Redact identifiers before sharing evidence. Enumeration does not prove that a port can be opened. Metadata varies by driver and platform. macOS and Linux and hardware attachment remain unverified; no signed package has been built.
+Connect SIM-01, read version, ping, simulate unplug and reconnect; firmware remains blank until read again. Refresh physical devices and compare COM paths against Windows Device Manager under **Ports (COM & LPT)** before and after attaching a known adapter. Redact identifiers before sharing evidence. Enumeration does not prove that a port can be opened. Metadata varies by driver and platform. Physical attachment/hotplug testing and current-revision native macOS/Linux execution remain unverified here; no signed package has been built.
+
+## Application updates
+
+Settings shows the installed version, platform, architecture, update availability, release notes, progress and startup-check preference. Supported packaged formats check only the fixed official GitHub feed. Portable, unpacked and Debian packages use manual updates. Downloads require consent; installation requires main-process confirmation and no active device session. Production downloads/installations remain disabled until trusted signing requirements are satisfied. Development update simulation never installs files. The separate device simulator remains available in packaged applications.
+
+See [UPDATES.md](./UPDATES.md) for platform/security behavior and [END_TO_END_TESTING.md](./END_TO_END_TESTING.md) for real localhost testing:
+
+```powershell
+npm.cmd run test:updates:build       # isolated unsigned 0.1.0 and 0.1.1 NSIS fixtures
+npm.cmd run test:updates:integration # real metadata, downloads, integrity and IPC tests
+```
+
+Run resource-intensive commands sequentially. These tests never install an update; an unmodified NSIS updater must reject the unsigned fixture's publisher signature. Signed installation requires external signing credentials and a trusted release process. No local command publishes a release.
+
+See [PHASE_7_REPORT.md](./PHASE_7_REPORT.md) for requirement coverage, completed command results, generated artifacts, dependency findings and remaining verification limits. Implemented test infrastructure is distinguished from executed integration tests and signed installation.

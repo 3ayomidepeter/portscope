@@ -1,5 +1,15 @@
 appId: com.portscope.desktop
 productName: PortScope
+# Generate update metadata locally; scripts always set publish: never.
+publish:
+  provider: github
+  owner: 3ayomidepeter
+  repo: portscope
+  private: false
+  channel: latest
+electronUpdaterCompatibility: '>=2.16'
+generateUpdatesFilesForAllChannels: false
+detectUpdateChannel: false
 directories:
   output: release
 files:
@@ -17,6 +27,13 @@ mac:
   category: public.app-category.developer-tools
   hardenedRuntime: true
   identity: null
+  # Separate native jobs must never overwrite each other's latest-mac.yml.
+  publish:
+    provider: github
+    owner: 3ayomidepeter
+    repo: portscope
+    private: false
+    channel: 'latest-${arch}'
   target:
     - target: dmg
       arch: [x64, arm64]

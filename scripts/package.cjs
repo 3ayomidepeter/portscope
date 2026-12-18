@@ -14,10 +14,13 @@ if (platform === 'linux' && target !== 'appimage') {
 // Local preview builds must not use credentials that happen to be in the environment.
 process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 for (const key of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'WIN_CSC_LINK', 'WIN_CSC_KEY_PASSWORD', 'CSC_NAME', 'WIN_CSC_NAME', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']) delete process.env[key]
-const { build, createTargets, Platform } = require('electron-builder')
+const { createTargets, Platform } = require('electron-builder')
+const { buildWithArtifacts } = require('./build-with-artifacts.cjs')
 const projectDir = path.resolve(__dirname, '..')
-const options = { projectDir, targets: createTargets([Platform[platformName]], builderTarget, process.arch), publish: 'never' }
-if (platform === 'linux' && homepage) options.config = { extraMetadata: { homepage } }
-build(options).then(artifactPaths => {
-  if (target !== 'dir') require('./checksums.cjs')(platform, process.arch, target, artifactPaths, path.join(projectDir, 'release'))
+const distribution = { dir: 'unpacked', nsis: 'nsis', windows: 'nsis', portable: 'portable', mac: 'mac', linux: 'deb', deb: 'deb', appimage: 'appimage' }[target]
+const extraMetadata = { portscopeDistribution: distribution }
+if (platform === 'linux' && homepage) extraMetadata.homepage = homepage
+const options = { projectDir, targets: createTargets([Platform[platformName]], builderTarget, process.arch), publish: 'never', config: { extraMetadata } }
+buildWithArtifacts(options).then(artifactPaths => {
+  if (target !== 'dir') require('./checksums.cjs')(platform, process.arch, target, artifactPaths, path.join(projectDir, 'release'), { requireUpdateMetadata: true })
 }).catch(error => { console.error(error); process.exitCode = 1 })

@@ -1,4 +1,13 @@
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, dialog } = require('electron')
+const originalShowMessageBox = dialog.showMessageBox
+let updateConfirmations = 0
+// Test-only native dialog response. Production confirmation logic remains intact.
+dialog.showMessageBox = async (...args) => {
+  const options = args[args.length - 1]
+  if (options.title !== 'PortScope update' || options.message !== 'Confirm simulated restart? The application will remain open.' || options.defaultId !== 0 || options.cancelId !== 0) throw Error('Unexpected native confirmation in smoke walkthrough')
+  updateConfirmations++
+  return { response: 1, checkboxChecked: false }
+}
 require('./out/main/index.js')
 
 const timeout = setTimeout(() => {
@@ -99,19 +108,55 @@ app.whenReady().then(async () => {
       check(version() === '—' || version() === '', 'Disconnect did not clear firmware')
       check(connect().textContent === 'Connect', 'Offline action must be Connect')
       controls(false)
+      element('[aria-label="Settings"]').click()
+      await waitFor(() => document.querySelector('[aria-label="Application updates"]'), 'update settings')
+      await waitFor(() => element('[aria-label="Application updates"]').textContent.includes('Simulation'), 'simulated update service')
+      const updatePanel = element('[aria-label="Application updates"]')
+      const updateButton = text => [...updatePanel.querySelectorAll('button')].find(button => button.textContent === text)
+      await clickAndWait(updateButton('Check for updates'), () => updatePanel.textContent.includes('Simulated update available'), 'check simulated update')
+      await clickAndWait(updateButton('Download update'), () => updatePanel.textContent.includes('Simulated update ready'), 'download simulated update')
+      const updates = window.portScope.updates
+      await window.portScope.send('connect')
+      check(!(await updates.status()).canInstall, 'An active device session must prevent update installation')
+      await waitFor(() => updateButton('Restart and install').disabled, 'restart control disabled during active session')
+      let refusedWhileConnected = false
+      try { await updates.install(true) } catch (error) { refusedWhileConnected = /Installation is disabled|Disconnect the active device session/.test(error.message) }
+      check(refusedWhileConnected, 'Main process accepted installation during an active device session')
+      check((await updates.status()).state === 'ready', 'Refused installation changed the downloaded update')
+      await window.portScope.send('disconnect')
+      await waitFor(() => !updateButton('Restart and install').disabled, 'restart enabled after disconnect')
+      await clickAndWait(updateButton('Restart and install'), () => updatePanel.textContent.includes('Simulated restart confirmed'), 'native main-process simulated restart confirmation')
+      check((await updates.status()).state === 'idle', 'Simulated restart did not return to idle')
+      await updates.check('available')
+      const downloading = updates.download()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      const cancelled = await updates.cancelDownload()
+      const cancelledCompletion = await downloading
+      check(cancelled.state === 'available' && cancelled.errorCode === 'cancelled', 'Simulated download cancellation did not report a retryable result')
+      check(cancelledCompletion.state === 'available' && cancelledCompletion.errorCode === 'cancelled', 'Cancelled request did not finish consistently')
+      await waitFor(() => updatePanel.textContent.includes('Simulated download cancelled'), 'cancelled download visible in settings')
+      check((await updates.status()).progress === 0, 'Cancelled download was automatically resumed')
+      await updates.check('available')
+      await waitFor(() => !updateButton('Download update').disabled && updatePanel.textContent.includes('Simulated update available'), 'explicit update check after cancellation')
+      await clickAndWait(updateButton('Download update'), () => updatePanel.textContent.includes('Simulated update ready'), 'explicit download recovery after cancellation')
       return element('#discovery-status').textContent
     })()`)
+    if (updateConfirmations !== 1) throw Error(`Expected one simulated native restart confirmation, received ${updateConfirmations}`)
     console.log('Electron simulator walkthrough passed')
+    console.log('Electron update walkthrough: active-session guard, native simulated confirmation, cancellation and explicit recovery passed')
     console.log('Electron discovery:', discoveryResult)
     clearTimeout(timeout)
+    dialog.showMessageBox = originalShowMessageBox
     app.exit(0)
   } catch (error) {
     console.error('Smoke check failed:', error)
     clearTimeout(timeout)
+    dialog.showMessageBox = originalShowMessageBox
     app.exit(1)
   }
 }).catch(error => {
   console.error('Smoke check failed during startup:', error)
   clearTimeout(timeout)
+  dialog.showMessageBox = originalShowMessageBox
   app.exit(1)
 })

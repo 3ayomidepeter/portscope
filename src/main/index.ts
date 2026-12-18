@@ -1,14 +1,33 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
 import { actions, type Action } from '../shared/contracts'
 import { createDiscovery } from './services/discovery'
 import { ConnectionManager } from './services/connection-manager'
 import type { SimulationSettings } from './services/transports'
+import { createUpdateController } from './services/update-provider-factory'
+import { registerUpdateIpc } from './ipc/updates'
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
 
 function openWindow() {
   const win = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 540, autoHideMenuBar: true, icon: join(__dirname, process.platform === 'linux' ? '../../assets/icons/256.png' : '../../assets/portscope.ico'),
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const manager = new ConnectionManager(), list = createDiscovery()
+  const preferenceFile = join(app.getPath('userData'), 'update-preference.json')
+  let automaticChecks = false
+  try { automaticChecks = JSON.parse(readFileSync(preferenceFile, 'utf8')).automaticChecks === true } catch { /* use default */ }
+  const saveUpdatePreference = (enabled: boolean) => {
+    mkdirSync(app.getPath('userData'), { recursive: true })
+    writeFileSync(`${preferenceFile}.tmp`, JSON.stringify({ automaticChecks: enabled }))
+    renameSync(`${preferenceFile}.tmp`, preferenceFile)
+  }
+  let distribution: unknown
+  try { distribution = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).portscopeDistribution } catch { /* Unknown distributions use manual updates. */ }
+  const updates = createUpdateController({ packaged: app.isPackaged, version: app.getVersion(), platform: process.platform, arch: process.arch, distribution, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, appImage: !!process.env.APPIMAGE }, () => ['connecting', 'connected', 'disconnecting'].includes(manager.state), saveUpdatePreference, automaticChecks)
+  const removeUpdateIpc = registerUpdateIpc(ipcMain, win.webContents, updates, app.isPackaged, async () => {
+    const result = await dialog.showMessageBox(win, { type: 'question', title: 'PortScope update', message: updates.status().simulated ? 'Confirm simulated restart? The application will remain open.' : 'Restart PortScope and install the verified update?', buttons: ['Cancel', 'Restart and install'], defaultId: 0, cancelId: 0, noLink: true })
+    return result.response === 1
+  })
+  if (automaticChecks && updates.status().canCheck) void updates.check().catch(() => {})
   const unsubscribeState = manager.subscribeState(state => { if (!win.webContents.isDestroyed()) win.webContents.send('simulator:state', state) })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
@@ -28,7 +47,7 @@ function openWindow() {
     if (event.senderFrame !== win.webContents.mainFrame || args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0])) throw Error('Invalid request')
     manager.configure(args[0] as SimulationSettings)
   })
-  win.on('closed', () => { unsubscribeState(); void manager.dispose().catch(() => {}); ipcMain.removeHandler('device:action'); ipcMain.removeHandler('ports:list'); ipcMain.removeHandler('simulator:command'); ipcMain.removeHandler('simulator:settings') })
+  win.on('closed', () => { unsubscribeState(); removeUpdateIpc(); updates.dispose(); void manager.dispose().catch(() => {}); for (const channel of ['device:action', 'ports:list', 'simulator:command', 'simulator:settings']) ipcMain.removeHandler(channel) })
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }

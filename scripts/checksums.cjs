@@ -1,7 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const crypto = require('node:crypto')
 const { version } = require('../package.json')
+const { collectUpdateArtifacts, hashFile } = require('./update-artifacts.cjs')
 
 // Only paths emitted by the current electron-builder invocation are considered.
 const targets = {
@@ -11,11 +11,13 @@ const targets = {
 }
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-module.exports = (platform, arch, target, artifactPaths, dir = path.join(__dirname, '..', 'release')) => {
+module.exports = (platform, arch, target, artifactPaths, dir = path.join(__dirname, '..', 'release'), options = {}) => {
   const expected = targets[platform]?.[target]
   if (!expected || !['x64', 'arm64'].includes(arch)) throw Error(`Unsupported checksum request: ${platform}/${arch}/${target}`)
   if (!Array.isArray(artifactPaths)) throw Error('Current build artifact paths are required')
-  const output = path.resolve(dir), prefix = `PortScope-${escape(version)}`
+  const buildVersion = options.version || version
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(buildVersion)) throw Error('Invalid build version')
+  const output = path.resolve(dir), prefix = `PortScope-${escape(buildVersion)}`
   const arches = escape(arch)
   const debArch = platform === 'linux' && arch === 'x64' ? '(?:x64|amd64)' : arches
   const imageArch = platform === 'linux' && arch === 'x64' ? '(?:x64|x86_64)' : arches
@@ -35,7 +37,8 @@ module.exports = (platform, arch, target, artifactPaths, dir = path.join(__dirna
     }
     return candidates[0]
   })
-  const lines = matched.map(file => `${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}  ${path.basename(file)}`)
+  if (options.requireUpdateMetadata) matched.push(...collectUpdateArtifacts({ platform, arch, target, version: buildVersion, artifactPaths: discovered, distributionFiles: matched, dir: output }))
+  const lines = matched.map(file => `${hashFile(file)}  ${path.basename(file)}`)
   const manifest = platform === 'win32' ? 'SHA256SUMS.txt' : `SHA256SUMS-${platform === 'darwin' ? 'mac' : 'linux'}-${arch}.txt`
   fs.writeFileSync(path.join(output, manifest), lines.join('\n') + '\n')
   return matched

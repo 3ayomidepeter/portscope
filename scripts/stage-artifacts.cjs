@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const crypto = require('node:crypto')
+const { hashFile, validateUpdateMetadata } = require('./update-artifacts.cjs')
 
 function stageArtifacts(dir, manifestName) {
   const root = path.resolve(dir)
@@ -13,11 +13,12 @@ function stageArtifacts(dir, manifestName) {
     if (!match || match[2] === '.' || match[2] === '..') throw Error(`Invalid checksum entry: ${line}`)
     const file = path.join(root, match[2])
     if (!fs.lstatSync(file).isFile()) throw Error(`Not an artifact file: ${file}`)
-    const actual = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+    const actual = hashFile(file)
     if (actual !== match[1]) throw Error(`Checksum mismatch: ${match[2]}`)
     return file
   })
   if (new Set(files).size !== files.length) throw Error('Duplicate checksum entries')
+  for (const file of files.filter(file => file.endsWith('.yml'))) validateUpdateMetadata(file, files.filter(item => !item.endsWith('.yml') && !item.endsWith('.blockmap')))
   const staging = fs.mkdtempSync(path.join(root, 'upload-'))
   for (const file of files) fs.copyFileSync(file, path.join(staging, path.basename(file)))
   fs.copyFileSync(manifestPath, path.join(staging, manifestName))

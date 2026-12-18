@@ -173,3 +173,133 @@ test('Linux workflows prepare the sandbox before Electron and retain graphical n
   assert.match(script, /0:0:4755:1/)
   assert.ok(!script.includes('--no-sandbox'))
 })
+
+function createUpdateFixture(dir, platform, arch, target, version = '0.1.1') {
+  const yaml = require('js-yaml'), { hashFile, metadataName } = require('./scripts/update-artifacts.cjs')
+  const suffixes = platform === 'win32' ? [`win-${arch}-setup.exe`, `win-${arch}-portable.exe`]
+    : platform === 'darwin' ? [`mac-${arch}.dmg`, `mac-${arch}.zip`]
+      : [`linux-${arch === 'x64' ? 'amd64' : arch}.deb`, `linux-${arch === 'x64' ? 'x86_64' : arch}.AppImage`]
+  const distributions = suffixes.map(suffix => path.join(dir, `PortScope-${version}-${suffix}`))
+  for (const file of distributions) fs.writeFileSync(file, `generated:${path.basename(file)}`)
+  const updatable = distributions.filter(file => !file.endsWith('-portable.exe'))
+  const blockmaps = platform === 'linux' ? [] : updatable.map(file => `${file}.blockmap`)
+  for (const file of blockmaps) fs.writeFileSync(file, 'generated blockmap')
+  const files = updatable.map(file => ({ url: path.basename(file), sha512: hashFile(file, 'sha512', 'base64'), size: fs.statSync(file).size }))
+  const metadata = path.join(dir, metadataName(platform, arch))
+  const info = { version, files, path: files[0].url, sha512: files[0].sha512, releaseDate: '2026-01-01T00:00:00.000Z' }
+  fs.writeFileSync(metadata, yaml.dump(info))
+  return { platform, arch, target, version, distributions, blockmaps, metadata, info, artifacts: [...distributions, ...blockmaps, metadata] }
+}
+
+test('update checksums and upload staging retain current metadata and blockmaps for all platforms', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-update-artifacts-'))
+  try {
+    const write = require('./scripts/checksums.cjs'), { stageArtifacts } = require('./scripts/stage-artifacts.cjs')
+    const originalPackage = fs.readFileSync(path.join(__dirname, 'package.json'))
+    for (const [platform, arch, target] of [['win32', 'x64', 'windows'], ['darwin', 'x64', 'mac'], ['darwin', 'arm64', 'mac'], ['linux', 'x64', 'linux'], ['linux', 'arm64', 'linux']]) {
+      const fixture = createUpdateFixture(dir, platform, arch, target)
+      fs.writeFileSync(path.join(dir, 'stale.blockmap'), 'previous build')
+      fs.writeFileSync(path.join(dir, 'latest-old.yml'), 'previous build')
+      const output = write(platform, arch, target, fixture.artifacts, dir, { version: fixture.version, requireUpdateMetadata: true })
+      assert.deepEqual(new Set(output), new Set(fixture.artifacts))
+      const manifest = platform === 'win32' ? 'SHA256SUMS.txt' : `SHA256SUMS-${platform === 'darwin' ? 'mac' : 'linux'}-${arch}.txt`
+      const staged = stageArtifacts(dir, manifest)
+      assert.deepEqual(fs.readdirSync(staged).sort(), [...fixture.artifacts.map(file => path.basename(file)), manifest].sort())
+      assert.ok(fs.readFileSync(path.join(staged, manifest), 'utf8').includes(path.basename(fixture.metadata)))
+    }
+    assert.deepEqual(fs.readFileSync(path.join(__dirname, 'package.json')), originalPackage)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('update artifacts reject missing metadata, stale references, corrupted payloads and absent blockmaps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-update-invalid-'))
+  try {
+    const yaml = require('js-yaml'), write = require('./scripts/checksums.cjs')
+    const fixture = createUpdateFixture(dir, 'win32', 'x64', 'windows')
+    const run = files => write('win32', 'x64', 'windows', files, dir, { version: fixture.version, requireUpdateMetadata: true })
+    assert.throws(() => run(fixture.artifacts.filter(file => file !== fixture.metadata)), /Expected current-build update metadata latest.yml.*Current build reported:/)
+    assert.throws(() => run(fixture.artifacts.filter(file => !file.endsWith('.blockmap'))), /Expected current-build blockmap/)
+    const altered = info => fs.writeFileSync(fixture.metadata, yaml.dump(info))
+    altered({ ...fixture.info, version: '0.1.0' })
+    assert.throws(() => run(fixture.artifacts), /version mismatch/)
+    altered({ ...fixture.info, files: [{ ...fixture.info.files[0], url: '../outside.exe' }] })
+    assert.throws(() => run(fixture.artifacts), /Invalid update artifact URL/)
+    altered({ ...fixture.info, files: [{ ...fixture.info.files[0], url: 'PortScope-0.1.0-win-x64-setup.exe' }] })
+    assert.throws(() => run(fixture.artifacts), /artifact absent from this build/)
+    altered({ ...fixture.info, files: [{ ...fixture.info.files[0], size: 1 }] })
+    assert.throws(() => run(fixture.artifacts), /size mismatch/)
+    altered(fixture.info)
+    fs.appendFileSync(fixture.distributions[0], 'corruption')
+    assert.throws(() => run(fixture.artifacts), /SHA-512 mismatch/)
+    assert.equal(fs.existsSync(path.join(dir, 'SHA256SUMS.txt')), false)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('artifact staging independently validates metadata references after verifying the manifest', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-update-stage-'))
+  try {
+    const yaml = require('js-yaml'), { hashFile } = require('./scripts/update-artifacts.cjs'), { stageArtifacts } = require('./scripts/stage-artifacts.cjs')
+    const fixture = createUpdateFixture(dir, 'darwin', 'arm64', 'mac')
+    const manifest = 'SHA256SUMS-mac-arm64.txt'
+    fs.writeFileSync(fixture.metadata, yaml.dump({ ...fixture.info, files: [{ ...fixture.info.files[0], sha512: Buffer.alloc(64).toString('base64') }] }))
+    fs.writeFileSync(path.join(dir, manifest), fixture.artifacts.map(file => `${hashFile(file)}  ${path.basename(file)}`).join('\n') + '\n')
+    assert.throws(() => stageArtifacts(dir, manifest), /SHA-512 mismatch/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('packaging prepares fixed release metadata with separate macOS architecture channels and never publishes', () => {
+  const yaml = require('js-yaml')
+  const config = yaml.load(fs.readFileSync(path.join(__dirname, 'electron-builder.yml'), 'utf8'))
+  assert.deepEqual(config.publish, { provider: 'github', owner: '3ayomidepeter', repo: 'portscope', private: false, channel: 'latest' })
+  assert.equal(config.mac.publish.channel, 'latest-${arch}')
+  assert.equal(config.mac.publish.repo, config.publish.repo)
+  assert.equal(config.generateUpdatesFilesForAllChannels, false)
+  assert.equal(config.detectUpdateChannel, false)
+  const wrapper = fs.readFileSync(path.join(__dirname, 'scripts/package.cjs'), 'utf8')
+  assert.match(wrapper, /publish: 'never'/)
+  assert.match(wrapper, /requireUpdateMetadata: true/)
+  assert.match(wrapper, /portscopeDistribution: distribution/)
+})
+
+test('build artifact capture retains late channel metadata and propagates packaging failures', async () => {
+  const { buildWithArtifacts } = require('./scripts/build-with-artifacts.cjs')
+  class FakePackager {
+    onArtifactCreated(listener) { this.listener = listener }
+  }
+  const options = { publish: 'never', targets: new Map() }
+  const files = await buildWithArtifacts(options, {
+    Packager: FakePackager,
+    async build(received, packager) {
+      assert.equal(received, options)
+      packager.listener({ file: 'current-setup.exe' })
+      const earlyResult = ['current-setup.exe']
+      await Promise.resolve()
+      // Mirrors channel YAML being emitted only during builder finalization.
+      packager.listener({ file: 'latest.yml' })
+      packager.listener({ file: 'current-setup.exe.blockmap' })
+      return earlyResult
+    },
+  })
+  assert.deepEqual(new Set(files), new Set(['current-setup.exe', 'latest.yml', 'current-setup.exe.blockmap'].map(file => path.resolve(file))))
+  await assert.rejects(buildWithArtifacts(options, { Packager: FakePackager, async build() { throw Error('Native packaging failed') } }), /Native packaging failed/)
+  await assert.rejects(buildWithArtifacts({ ...options, publish: 'always' }), /explicitly disable publishing/)
+})
+
+test('isolated update fixture replaces the GitHub provider without inheriting incompatible keys', async () => {
+  const { createRequire } = require('node:module')
+  const builderRequire = createRequire(require.resolve('electron-builder'))
+  const { getConfig, validateConfiguration } = builderRequire('app-builder-lib/out/util/config/config')
+  const { fixtureConfiguration } = require('./scripts/update-e2e-build.cjs')
+  const source = fs.readFileSync(path.join(__dirname, 'electron-builder.yml'), 'utf8')
+  const output = path.join(__dirname, 'release', 'update-e2e', 'configuration-test-only')
+  const config = await getConfig(__dirname, null, fixtureConfiguration('0.1.1', output))
+  assert.deepEqual(config.publish, [{ provider: 'generic', url: 'http://127.0.0.1:1/isolated-test-only/', channel: 'latest' }])
+  assert.equal(config.extraMetadata.version, '0.1.1')
+  assert.equal(config.extraMetadata.portscopeDistribution, 'nsis')
+  assert.equal(config.compression, 'store')
+  assert.equal(config.directories.output, output)
+  assert.equal(config.nsis.oneClick, false)
+  assert.equal(config.asar, true)
+  await validateConfiguration(config, { isEnabled: false })
+  assert.equal(fs.readFileSync(path.join(__dirname, 'electron-builder.yml'), 'utf8'), source)
+})
