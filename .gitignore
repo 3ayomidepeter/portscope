@@ -2,3 +2,12 @@ node_modules/
 out/
 dist/
 release/
+# Signing private material must stay in a secret store or temporary directory outside this checkout.
+*.pfx
+*.p12
+*.p8
+*.key
+*.pem
+.env
+.env.*
+!.env.example

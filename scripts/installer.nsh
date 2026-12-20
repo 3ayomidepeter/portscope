@@ -20,7 +20,7 @@ Function PortScopeShortcutPage
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 24u "Choose whether to create a PortScope desktop shortcut."
+  ${NSD_CreateLabel} 0 0 100% 24u "Choose whether to create a ${SHORTCUT_NAME} desktop shortcut."
   Pop $0
   ${NSD_CreateCheckbox} 0 32u 100% 14u "Create a desktop shortcut"
   Pop $PortScopeDesktopCheckbox
@@ -35,10 +35,10 @@ FunctionEnd
 
 !macro customInstall
   ${If} $PortScopeDesktopChoice == ${BST_CHECKED}
-    CreateShortCut "$DESKTOP\PortScope.lnk" "$appExe" "" "$appExe" 0
+    CreateShortCut "$DESKTOP\${SHORTCUT_NAME}.lnk" "$appExe" "" "$appExe" 0
   ${EndIf}
 !macroend
 
 !macro customUnInstall
-  Delete "$DESKTOP\PortScope.lnk"
+  Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
 !macroend

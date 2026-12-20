@@ -11,6 +11,7 @@ const { ElectronHttpExecutor } = require('electron-updater/out/electronHttpExecu
 const { findFile } = require('electron-updater/out/providers/Provider')
 const yaml = require('js-yaml')
 const { createReleaseServer } = require('./local-release-server.cjs')
+const { loadLocalPage } = require('./update-e2e-page.cjs')
 // This harness owns its exit; closing its temporary IPC windows must not end later cases.
 app.on('window-all-closed', () => {})
 
@@ -68,6 +69,7 @@ async function main() {
   const server = createReleaseServer({ releaseDir: newBuild.output, metadataName: path.basename(newBuild.metadata) })
   const origin = await server.start()
   const records = []
+  const uiLoadDiagnostics = []
   let caseIndex = 0
   const active = new Set()
   const makeService = (scenario, native = false) => {
@@ -169,8 +171,10 @@ async function main() {
       const html = path.join(runtime, 'update-ipc.html')
       fs.writeFileSync(html, `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'none'"></head><body>PortScope isolated update IPC test</body></html>`)
       const webPreferences = { preload: path.join(sourceRoot, 'out/preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false }
-      const window = new BrowserWindow({ show: false, webPreferences })
-      const stranger = new BrowserWindow({ show: false, webPreferences })
+      // Exercise the foreground desktop lifecycle used by the application. Do not
+      // start two hidden renderer processes together before either page is ready.
+      const window = new BrowserWindow({ show: true, width: 1200, height: 800, autoHideMenuBar: true, webPreferences: { ...webPreferences } })
+      let stranger
       let confirmations = 0
       const removeHandlers = registerUpdateIpc(ipcMain, window.webContents, service, true, async () => { confirmations++; throw Error('Integrity-test installation cannot request restart confirmation') })
       // The real UI discovers ports on mount. Explicitly deny hardware access in
@@ -184,10 +188,18 @@ async function main() {
         assert.equal(preferences.sandbox, true)
         assert.equal(preferences.contextIsolation, true)
         assert.equal(preferences.nodeIntegration, false)
-        await window.loadFile(path.join(sourceRoot, 'out/renderer/index.html'))
-        await stranger.loadFile(html)
+        const loadPage = async (target, file, label) => {
+          try { uiLoadDiagnostics.push(await loadLocalPage(target, file, label, { processEvents: app })) }
+          catch (error) { if (error.diagnostics) uiLoadDiagnostics.push(error.diagnostics); throw error }
+        }
+        await loadPage(window, path.join(sourceRoot, 'out/renderer/index.html'), 'Built React Settings window')
+        // The second renderer exists only while verifying sender isolation.
+        stranger = new BrowserWindow({ show: true, width: 640, height: 540, autoHideMenuBar: true, title: 'PortScope unauthorized sender test', webPreferences: { ...webPreferences } })
+        await loadPage(stranger, html, 'Unauthorized sender window')
         const rejectedSender = await stranger.webContents.executeJavaScript(`window.portScope.updates.status().then(() => false, error => /Invalid update request/.test(error.message))`)
         assert.equal(rejectedSender, true, 'Another window cannot access the owning window update handlers')
+        stranger.destroy()
+        window.focus()
         const result = await window.webContents.executeJavaScript(`(async () => {
           const api = window.portScope?.updates
           if (!api || typeof api.cancelDownload !== 'function') throw Error('The actual typed preload update bridge is missing')
@@ -241,9 +253,12 @@ async function main() {
         assert.deepEqual(result, { state: 'downloaded', simulated: false, progress: 100, version: '0.1.0', availableVersion: '0.1.1' })
         assert.equal(confirmations, 0)
       } finally {
+        const diagnosticsFile = path.join(runtime, 'ui-load-diagnostics.json')
+        fs.writeFileSync(diagnosticsFile, JSON.stringify(uiLoadDiagnostics, null, 2) + '\n')
+        console.log(`UPDATE_E2E_UI_DIAGNOSTICS=${diagnosticsFile}`)
         ipcMain.removeHandler('ports:list')
         removeHandlers()
-        if (!stranger.isDestroyed()) stranger.destroy()
+        if (stranger && !stranger.isDestroyed()) stranger.destroy()
         if (!window.isDestroyed()) window.destroy()
       }
     })
@@ -313,7 +328,7 @@ async function main() {
       installationAttempted: false, signatureVerification: 'Real NsisUpdater unsigned-installer rejection; no signing credentials supplied',
       downloadVerification: 'Real Electron HTTP and upstream AppUpdater SHA-512; non-installable test adapter',
       sourceVersionPreserved: require('../package.json').version === manifest.sourceVersion,
-      cases: records, requests: server.requests,
+      cases: records, requests: server.requests, uiLoadDiagnostics,
     }
     fs.writeFileSync(path.join(runtime, 'results.json'), JSON.stringify(result, null, 2) + '\n')
     console.log(`UPDATE_E2E_RESULTS=${path.join(runtime, 'results.json')}`)

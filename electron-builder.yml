@@ -1,5 +1,7 @@
 appId: com.portscope.desktop
 productName: PortScope
+# Unsigned preview defaults. scripts/release.cjs applies a separate credential-gated
+# v26 signing overlay and verifies signatures before accepting a signed candidate.
 # Generate update metadata locally; scripts always set publish: never.
 publish:
   provider: github

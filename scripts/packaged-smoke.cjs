@@ -2,6 +2,7 @@ const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const net = require('node:net')
 const path = require('node:path')
+const { createCdpClient } = require('./packaged-smoke-cdp.cjs')
 
 const root = path.join(__dirname, '..')
 const arguments_ = process.argv.slice(2)
@@ -40,17 +41,32 @@ const freePort = () => new Promise((resolve, reject) => {
   const server = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)) })
 })
 async function run(restart) {
+  const started = Date.now(), runName = restart ? 'restart' : 'initial'
   const port = await freePort(), env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   // Packaged apps must ignore development renderer overrides.
   env.ELECTRON_RENDERER_URL = 'http://127.0.0.1:9/'
-  const child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], { env, cwd: path.dirname(executable), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-  let exited = false, exitCode, launchError, diagnostics = '', ws
+  // This is the GUI under test, not a console helper. On Windows SW_HIDE also
+  // hides its first native window, causing background-throttled UI execution.
+  const child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], { env, cwd: path.dirname(executable), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false })
+  let exited = false, exitCode, exitSignal, launchError, diagnostics = '', ws, phase = 'launching'
+  const lifecycle = []
+  let diagnosticLines = 0
+  const record = (event, details = {}, print = true) => {
+    const entry = { event, run: runName, phase, pid: child.pid, elapsedMs: Date.now() - started, ...details }
+    if (typeof entry.error === 'string') entry.error = entry.error.slice(0, 500)
+    lifecycle.push(entry)
+    if (lifecycle.length > 40) lifecycle.shift()
+    if (print && diagnosticLines++ < 80) console.log('[packaged smoke]', JSON.stringify(entry))
+  }
+  const setPhase = next => { phase = next; record('phase') }
+  record('spawn-requested', { executable, port })
   const retainDiagnostics = chunk => { diagnostics = (diagnostics + chunk.toString()).slice(-8000) }
   child.stdout.on('data', retainDiagnostics)
   child.stderr.on('data', retainDiagnostics)
-  child.once('error', error => { launchError = error; exited = true })
-  child.once('exit', code => { exited = true; exitCode = code })
+  child.once('error', error => { launchError = error; exited = true; record('process-error', { error: error.message, code: error.code }) })
+  child.once('exit', (code, signal) => { exited = true; exitCode = code; exitSignal = signal; record('process-exit', { code, signal }) })
+  child.once('close', (code, signal) => record('process-streams-closed', { code, signal }))
   // The portable launcher must extract the app before Electron can start.
   const deadline = Date.now() + (portable ? 240000 : 60000)
   try {
@@ -62,36 +78,70 @@ async function run(restart) {
       if (!page) await sleep(200)
     }
     if (!page) throw Error('Packaged renderer did not become available')
+    setPhase('connecting-cdp')
     ws = new WebSocket(page.webSocketDebuggerUrl)
-    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
-    let id = 0
-    const call = (method, params = {}) => new Promise((resolve, reject) => {
-      const request = ++id, timer = setTimeout(() => { ws.removeEventListener('message', onMessage); reject(Error(`CDP timeout: ${method}`)) }, 30000)
-      const onMessage = event => { const message = JSON.parse(event.data); if (message.id !== request) return; clearTimeout(timer); ws.removeEventListener('message', onMessage); message.error ? reject(Error(message.error.message)) : resolve(message.result) }
-      ws.addEventListener('message', onMessage); ws.send(JSON.stringify({ id: request, method, params }))
+    ws.addEventListener('close', event => record('cdp-closed', { code: event.code, clean: event.wasClean, reason: String(event.reason || '').slice(0, 160) }))
+    ws.addEventListener('error', event => record('cdp-error', { error: event.message || event.error?.message || 'socket error' }))
+    await new Promise((resolve, reject) => {
+      const cleanup = () => { ws.removeEventListener('open', opened); ws.removeEventListener('close', closed); ws.removeEventListener('error', failed) }
+      const opened = () => { cleanup(); record('cdp-opened'); resolve() }
+      const closed = event => { cleanup(); reject(Error(`CDP closed before opening (code ${event.code})`)) }
+      const failed = event => { cleanup(); reject(Error(`CDP could not open: ${event.message || event.error?.message || 'socket error'}`)) }
+      ws.addEventListener('open', opened); ws.addEventListener('close', closed); ws.addEventListener('error', failed)
     })
-    let ready = false
+    const call = createCdpClient(ws, { onEvent: (event, details) => record(event, details, event === 'cdp-call-failed') })
+    setPhase('waiting-for-renderer')
+    let ready = false, rendererState
     const loadDeadline = Date.now() + 60000
     while (!ready && Date.now() < loadDeadline) {
-      try { const state = await call('Runtime.evaluate', { expression: "document.readyState === 'complete' && location.protocol === 'file:' && !!document.querySelector('#root')", returnByValue: true }); ready = state.result?.value === true } catch {}
+      // #root exists in static HTML before React mounts. Wait for functional
+      // controls and the sandboxed bridge within the same existing load budget.
+      try {
+        const state = await call('Runtime.evaluate', { expression: "({ loaded: document.readyState === 'complete' && location.protocol === 'file:' && !!document.querySelector('#connect') && !!document.querySelector('[aria-label=\"Settings\"]') && typeof window.portScope?.updates?.status === 'function', visibility: document.visibilityState })", returnByValue: true })
+        rendererState = state.result?.value
+        ready = rendererState?.loaded === true && rendererState?.visibility === 'visible'
+      } catch {}
       if (!ready) await sleep(100)
     }
-    if (!ready) throw Error('Packaged renderer did not finish loading')
-    const expression = restart ? `(async () => {
+    if (!ready) throw Error(`Packaged renderer did not become loaded and visible: ${JSON.stringify(rendererState)}`)
+    record('renderer-visible', rendererState)
+    const evaluate = async (name, expression) => {
+      setPhase(name)
+      const evaluationStarted = Date.now()
+      try {
+        const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+        if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+        record('evaluation-passed', { durationMs: Date.now() - evaluationStarted })
+        return result.result.value
+      } catch (error) { throw Error(`${name}: ${error.message}`, { cause: error }) }
+    }
+    // Each logical section owns its existing 30-second CDP request limit. The
+    // former single request combined every independent 15-second UI wait.
+    const bootstrap = `
+      const get = selector => { const e = document.querySelector(selector); if (!e) throw Error('Missing ' + selector); return e }
+      const wait = async (fn, what) => { const end = Date.now() + 15000; while (!await fn()) { if (Date.now() > end) throw Error('Timed out: ' + what); await new Promise(r => setTimeout(r, 25)) } }
+    `
+    let discovery
+    if (restart) {
+      await evaluate('checking-persisted-theme-and-sidebar', `(async () => {
       const end = Date.now() + 15000
       while ((!document.querySelector('[aria-label="Expand navigation"]') || document.documentElement.dataset.theme !== 'light') && Date.now() < end) await new Promise(r => setTimeout(r, 25))
       if (document.documentElement.dataset.theme !== 'light') throw Error('Theme preference did not persist')
       if (!document.querySelector('[aria-label="Expand navigation"]')) throw Error('Sidebar preference did not persist')
+      return 'Theme and sidebar preferences persisted'
+    })()`)
+      await evaluate('checking-persisted-update-preference', `(async () => {
       if (!window.portScope?.updates) throw Error('Update preload bridge missing after restart')
       // Startup may check the fixed official feed. Its network outcome is unrelated
       // to persistence, and must never unlock downloads or installation.
       const updateStatus = await window.portScope.updates.status()
       if (updateStatus.automaticChecks !== true) throw Error('Automatic update check preference did not persist across restart')
       if (updateStatus.simulated || updateStatus.canDownload || updateStatus.canInstall) throw Error('Restart changed production update restrictions')
-      return 'Theme, sidebar and automatic update check preferences persisted'
-    })()` : `(async () => {
-      const get = selector => { const e = document.querySelector(selector); if (!e) throw Error('Missing ' + selector); return e }
-      const wait = async (fn, what) => { const end = Date.now() + 15000; while (!await fn()) { if (Date.now() > end) throw Error('Timed out: ' + what); await new Promise(r => setTimeout(r, 25)) } }
+      return 'Automatic update check preference and restrictions persisted'
+    })()`)
+    } else {
+      discovery = await evaluate('checking-simulator-and-discovery', `(async () => {
+      ${bootstrap}
       await wait(() => document.querySelector('#connect'), 'renderer')
       if (!window.portScope || typeof window.portScope.listPorts !== 'function') throw Error('Preload bridge missing')
       if (get('#mode').textContent !== 'Electron · Simulator') throw Error('Desktop simulator mode missing')
@@ -114,6 +164,10 @@ async function run(restart) {
       get('#connect').click(); await wait(() => get('#status').textContent === 'Connected' && !get('#connect').disabled, 'reconnect')
       if (get('#version').textContent !== '—') throw Error('Stale firmware after reconnect')
       get('#connect').click(); await wait(() => get('#status').textContent === 'Offline' && !get('#connect').disabled, 'disconnect')
+      return discovery
+    })()`)
+      await evaluate('checking-production-update-ipc-and-controls', `(async () => {
+      ${bootstrap}
       const updates = window.portScope.updates
       if (!updates) throw Error('Packaged update bridge missing')
       const updateStatus = await updates.status()
@@ -142,6 +196,11 @@ async function run(restart) {
         const button = [...updatePanel.querySelectorAll('button')].find(item => item.textContent.trim() === text)
         if (!button || !button.disabled) throw Error('Production control should be disabled: ' + text)
       }
+      return 'Production update restrictions and IPC validation passed'
+    })()`)
+      await evaluate('saving-update-theme-and-sidebar-preferences', `(async () => {
+      ${bootstrap}
+      const updates = window.portScope.updates
       const automaticChecks = get('[aria-label="Application updates"] .update-preference input[type="checkbox"]')
       if (automaticChecks.checked || automaticChecks.disabled) throw Error('Automatic update preference is not ready in the new profile')
       automaticChecks.click()
@@ -151,21 +210,41 @@ async function run(restart) {
       if (document.documentElement.dataset.theme !== 'dark') throw Error('Unexpected initial theme')
       get('[aria-label="Toggle theme"]').click(); await wait(() => document.documentElement.dataset.theme === 'light', 'theme')
       get('[aria-label="Collapse navigation"]').click(); await wait(() => document.querySelector('[aria-label="Expand navigation"]'), 'sidebar')
-      return discovery
-    })()`
-    const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+      return 'Automatic update, theme and sidebar preferences saved'
+    })()`)
+    }
+    setPhase('verifying-persisted-preference-file')
     verifyUpdatePreferenceFile()
-    console.log(restart ? result.result.value : `Packaged simulator, production update restrictions and IPC validation passed; discovery: ${result.result.value}`)
-    await call('Runtime.evaluate', { expression: 'window.close()' }).catch(() => {})
+    console.log(restart ? 'Theme, sidebar and automatic update check preferences persisted' : `Packaged simulator, production update restrictions and IPC validation passed; discovery: ${discovery}`)
+    setPhase('requesting-window-close')
+    const closeStarted = Date.now()
+    let closeRequestError
+    await call('Runtime.evaluate', { expression: 'window.close()' }).then(result => {
+      if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+      record('window-close-acknowledged', { durationMs: Date.now() - closeStarted })
+    }).catch(error => {
+      // Destroying the target may close CDP before its evaluation reply. The
+      // process must still exit with code 0 below; transport errors are recorded.
+      closeRequestError = error.message
+      record('window-close-request-error', { durationMs: Date.now() - closeStarted, error: error.message })
+    })
+    record('cdp-close-requested', { readyState: ws.readyState, durationSinceWindowCloseMs: Date.now() - closeStarted })
     ws.close()
+    setPhase('waiting-for-process-exit')
     // The portable launcher also cleans its extracted copy after the window closes.
     const stop = Date.now() + (portable ? 120000 : 30000)
     while (!exited && Date.now() < stop) await sleep(100)
-    if (!exited || exitCode !== 0) throw Error('Packaged app did not shut down cleanly')
+    if (!exited || exitCode !== 0) throw Error(`Packaged app did not shut down cleanly (run=${runName}; phase=${phase}; pid=${child.pid}; elapsedMs=${Date.now() - started}; closeElapsedMs=${Date.now() - closeStarted}; exited=${exited}; exitCode=${String(exitCode)}; signal=${String(exitSignal)}; closeRequestError=${closeRequestError || 'none'})`)
+    setPhase('completed')
   } catch (error) {
+    console.error('Packaged smoke lifecycle:', JSON.stringify(lifecycle))
     if (diagnostics) console.error(`Packaged application diagnostics:\n${diagnostics}`)
     throw error
-  } finally { ws?.close(); if (!exited) child.kill() }
+  } finally {
+    if (ws && ws.readyState !== WebSocket.CLOSED) { record('cleanup-cdp-close', { readyState: ws.readyState }); ws.close() }
+    // A failed shutdown must remain observable. Do not terminate the process:
+    // doing so destroys the evidence and can conceal application child leaks.
+    if (!exited) record('application-still-running', { pid: child.pid })
+  }
 }
 (async () => { await run(false); await run(true) })().catch(error => { console.error('Packaged smoke failed:', error.message); process.exitCode = 1 })

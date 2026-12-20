@@ -7,7 +7,7 @@
   "main": "out/main/index.js",
   "scripts": {
     "start": "electron-vite build && electron .",
-    "test": "node --test device.test.js serial-discovery.test.js discovery-ui.test.js packaging.test.cjs linux-sandbox.test.cjs update-release-server.test.cjs && vitest run",
+    "test": "node --test device.test.js serial-discovery.test.js discovery-ui.test.js packaging.test.cjs linux-sandbox.test.cjs update-release-server.test.cjs update-e2e-page.test.cjs packaged-smoke-cdp.test.cjs release-policy.test.cjs signing-validation.test.cjs signing-lab.test.cjs mac-release.test.cjs && vitest run",
     "smoke": "electron-vite build && electron smoke.cjs",
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",
@@ -24,7 +24,9 @@
     "dist:appimage": "npm run build && node scripts/package.cjs appimage",
     "verify:native": "electron scripts/verify-native.cjs",
     "test:updates:build": "npm run build && node scripts/update-e2e-build.cjs",
-    "test:updates:integration": "node scripts/update-e2e.cjs"
+    "test:updates:integration": "node scripts/update-e2e.cjs",
+    "release:win": "node scripts/release.cjs win",
+    "release:mac": "node scripts/release.cjs mac"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

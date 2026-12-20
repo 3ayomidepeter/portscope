@@ -27,7 +27,7 @@ npm run dist:appimage # AppImage only
 
 The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
 
-See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. The repository owner reported successful earlier Package previews jobs on Windows x64, Ubuntu x64, macOS Intel x64 and macOS Apple Silicon arm64. Current local Windows verification results are recorded in [PHASE_7_REPORT.md](./PHASE_7_REPORT.md); this revision has not been run in GitHub Actions or on native macOS/Linux hosts during this task.
+See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. The repository owner reported successful earlier Package previews jobs on Windows x64, Ubuntu x64, macOS Intel x64 and macOS Apple Silicon arm64. Current local verification results are recorded in [RELEASE_READINESS.md](./RELEASE_READINESS.md); [PHASE_7_REPORT.md](./PHASE_7_REPORT.md) retains the historical Phase 7 evidence. This revision has not been run in GitHub Actions or on native macOS/Linux hosts during this task.
 
 ## Architecture
 
@@ -57,3 +57,9 @@ npm.cmd run test:updates:integration # real metadata, downloads, integrity and I
 Run resource-intensive commands sequentially. These tests never install an update; an unmodified NSIS updater must reject the unsigned fixture's publisher signature. Signed installation requires external signing credentials and a trusted release process. No local command publishes a release.
 
 See [PHASE_7_REPORT.md](./PHASE_7_REPORT.md) for requirement coverage, completed command results, generated artifacts, dependency findings and remaining verification limits. Implemented test infrastructure is distinguished from executed integration tests and signed installation.
+
+## Signing readiness
+
+[SIGNING.md](./SIGNING.md) audits the installed toolchain, credential handling, publisher verification and certificate renewal. [RELEASE_READINESS.md](./RELEASE_READINESS.md) records current evidence and the remaining signed-upgrade acceptance gates.
+
+`npm.cmd run release:win` and `npm run release:mac` are separate signed-candidate commands: they require legitimate credentials, fail closed when prerequisites or signature checks fail, and never publish. Existing `dist:*` commands remain unsigned previews. Production update installation stays disabled. The disposable Windows signing lab is separate from production and must not run against host trust stores; a prepared lab is not evidence of a successful installed upgrade.
