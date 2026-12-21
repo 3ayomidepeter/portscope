@@ -1,10 +1,10 @@
 # PortScope Python device emulator
 
-This independent Python application emulates **PortScope Test Device / EMU-001** over localhost TCP. It does not import Electron, open physical serial ports, access USB, install drivers or execute received shell commands. It is an AI-assisted development fixture, not physical-device validation.
+This independent Python application emulates **PortScope Test Device / EMU-001** over localhost TCP or an isolated Linux virtual serial fixture. Both transports use the same protocol, device state and fault processor. It does not import Electron, access USB, install drivers or execute received shell commands. The serial CLI allocates its own PTYs and accepts no physical device path. It is an AI-assisted development fixture, not physical-device validation.
 
 ## Environment and launch
 
-Python 3.13 is the verified development environment. The runtime uses only the Python standard library. The existing repository virtual environment contains pytest 9.2.0; pyserial is not used. From the repository root in PowerShell:
+Python 3.13 is the verified Windows development environment. TCP uses only the Python standard library. The serial backend uses PySerial 3.5; tests use pytest 9.2.0. Linux PTY execution requires Linux and is distinct from the verified Windows TCP workflow. From the repository root in PowerShell:
 
 ```powershell
 .\.venv\Scripts\python.exe --version
@@ -15,7 +15,7 @@ Set-Location emulator
 ..\.venv\Scripts\python.exe -m portscope_emulator --port 8765
 ```
 
-For a new environment, create it with `py -3.13 -m venv .venv`, then install test tooling with `.\.venv\Scripts\python.exe -m pip install -r emulator/requirements.txt`. No runtime packages are required. Do not recreate an existing working environment unnecessarily.
+For a new environment, create it with `py -3.13 -m venv .venv`, then install the pinned serial/test dependencies with `.\.venv\Scripts\python.exe -m pip install -r emulator/requirements.txt`. Do not recreate an existing working environment unnecessarily.
 
 The server binds **only `127.0.0.1`**. There is no configurable host, public-network listener or remote command facility. `--port` accepts 0–65535; 0 requests an available test port. Startup prints one JSON line containing the actual address:
 
@@ -76,6 +76,30 @@ Start the emulator and then start PortScope from a second terminal using `npm.cm
 
 The built-in simulator and external emulator each have an independent connection manager using the same transport/framing implementation. They can remain connected simultaneously. Selecting a row changes the terminal target without disconnecting either session. TCP is not physical serial or USB communication.
 
+## Linux virtual serial fixture
+
+The serial fixture runs separately from the desktop UI. It creates two Linux PTY pairs, puts their slaves in raw mode, and relays bytes between the masters with bounded 4 KiB buffers per direction. PySerial opens the emulator slave; PortScope's actual native `serialport` adapter opens the application slave. There is no TCP substitution and no `socat` or virtual driver requirement. PTYs exercise OS byte-stream/native-binding behavior, not electrical signals, modem lines, parity errors or physical baud timing.
+
+From the repository root on Linux:
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r emulator/requirements.txt
+.venv/bin/python -m pytest emulator/tests -q
+cd emulator
+../.venv/bin/python -u -m portscope_emulator.virtual_serial \
+  --token local-development-fixture-001 --trace-requests \
+  --baud-rate 115200 --data-bits 8 --stop-bits 1 --parity none --flow-control none
+```
+
+Use Ctrl+C to close the fixture. Automated callers add `--control-stdin` and supply their own random ownership token. The ready JSON manifest includes `protocol: "portscope-pty-v1"`, the Python PID, echoed token, `path`, `emulatorPath`, both master descriptor numbers, serial settings and a generation number. Endpoints are allocated dynamically; never copy an endpoint from an earlier run. The test helper validates the child process and its owned PTY masters before permitting native access. No serial path argument is accepted by this CLI.
+
+Serial settings support baud rates 50–4,000,000, data bits 5–8, stop bits 1/1.5/2, parity none/even/odd/mark/space, and flow control none/rtscts/xonxoff. OS/PTY support may reject some settings; the integration fixture uses 115200, 8N1, no flow control. Configuration support does not establish physical framing correctness. The same latency, fragmentation and fault flags documented above apply. A disconnect fault closes the entire fixture so native clients observe a genuine PTY hangup. Successful writes optionally emit `serial-write` trace events containing byte count and the actual payload as hexadecimal; traces remain opt-in and local.
+
+The test-only stdin channel accepts `SHUTDOWN` and `RESET`; EOF also shuts down. RESET cancels pending response tasks, stops the relay, drains both PTY pairs and starts a new emulator session on the same owned endpoints. It acknowledges only after cleanup with `{"event":"reset","generation":1}`. This explicit boundary matters: an uncorrelated LF serial protocol cannot identify a late reply from an old request on the same wire. Tests reset the fixture before reconnecting after a timeout. No failed command is automatically resent. These controls are never accepted through the device protocol.
+
+Shutdown waits for bounded PySerial reader/writer operations, closes the serial handle, removes event-loop subscriptions and closes all PTY descriptors. A successful CLI shutdown reports `{"event":"stopped","transport":"serial","openHandles":0}`. On Windows/macOS the PTY harness fails before opening any device; Linux tests are explicitly skipped there. For the native application path, CI commands and verification limits see [SERIAL_INTEGRATION.md](../SERIAL_INTEGRATION.md).
+
 For explicit development evidence, add `--trace-requests`. Each valid request then prints a JSON event containing `command`, `reply` and `fault`. These payloads can contain whatever you type; tracing is off by default and is never written to a log file by this application. Under a failure fault `reply` is null. A normal successful ECHO can be matched against both the Python trace and Electron console.
 
 ## Automated integration
@@ -90,7 +114,7 @@ npm.cmd run smoke:emulator
 
 `npm.cmd run test:emulator:python` is a portable wrapper for the pytest command. The integration and smoke helpers use the repository `.venv` by default. For a dedicated test environment, `PORTSCOPE_TEST_PYTHON` may point to a Python executable; this test-only setting cannot redirect the desktop application's transport or cause production Electron to launch a process. Run these commands sequentially. The smoke command builds application assets, not installers, and requires a graphical desktop session.
 
-Tests cover model responses, strict framing, malformed/excessive input, bounded clients, idle cleanup, delayed/fragmented bytes, timeout/disconnect/invalid faults, listener reuse, and independent subprocess startup/shutdown. They use dynamic TCP ports and `asyncio.run`; pytest-asyncio is unnecessary.
+Tests cover model responses, strict framing, malformed/excessive input, bounded clients, idle cleanup, delayed/fragmented bytes, timeout/disconnect/invalid faults, listener reuse, and independent subprocess startup/shutdown. TCP tests use dynamic ports. Serial unit tests use an explicitly injected memory adapter; separately marked Linux integration tests use actual PySerial and newly allocated PTYs for all commands, multi-line requests, faults, reset/reconnection, process ownership and handle cleanup. All use `asyncio.run`; pytest-asyncio is unnecessary.
 
 The TypeScript and Electron harnesses launch a separate Python process with `--port 0 --control-stdin --trace-requests`, parse the ready JSON line and connect through the actual TCP transport. `--control-stdin` is a test process-control channel: `SHUTDOWN\n` or stdin EOF gracefully stops the server. It is **not** a network protocol command. The reader uses a daemon raw-file-descriptor thread for Windows pipe compatibility and bounded control input. Production Electron does not launch arbitrary Python commands or expose this control channel to the renderer.
 
@@ -103,4 +127,4 @@ See [VERIFICATION.md](./VERIFICATION.md) for Phase 9D's exact commands, file inv
 - Timeout or lost connection: inspect selected fault flags, stop the old process cleanly, restart without faults and reconnect. PortScope intentionally discards a timed-out session.
 - No physical device appears: TCP emulation does not create COM ports or USB devices; those are separate read-only discovery sections.
 - This is a local development protocol without authentication. Other local processes can connect. Do not tunnel or expose the listener to a network, and do not send secrets.
-- The emulator is not bundled with the desktop application and does not validate physical hardware, serial framing, driver behavior or USB transfers. Cross-platform Python behavior should only be described as verified after execution on that OS.
+- The emulator is not bundled with the desktop application. Linux PTYs validate native OS serial byte exchange when actually executed; they do not validate physical hardware, electrical framing, third-party device drivers or USB transfers. Cross-platform Python behavior should only be described as verified after execution on that OS.

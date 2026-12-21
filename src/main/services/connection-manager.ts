@@ -24,6 +24,7 @@ export class ConnectionManager {
   private activeConfig = { ...config }
   private commandPending = false
   private disposed = false
+  private cleanupPending?: Promise<void>
   private readonly listeners = new Set<(state: ConnectionState) => void>()
   constructor(private readonly factory: (settings: SimulationSettings) => Transport = settings => new SimulatorTransport(settings), private readonly options: ConnectionManagerOptions = {}) {}
   subscribeState(listener: (state: ConnectionState) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -44,18 +45,24 @@ export class ConnectionManager {
     if (this.disposed) throw Error('Connection manager is disposed')
     if (['connecting','connected','disconnecting'].includes(this.state)) throw Error('Connection already active')
     this.activeConfig = this.options.config?.() ?? { ...config, lineEnding: this.settings.lineEnding }
-    const generation = ++this.generation, transport = this.factory({ ...this.settings }); this.transport = transport; this.transition('connecting'); this.version = '—'
-    this.unsubscribe = transport.subscribe(event => { if (generation !== this.generation) return; if (event.type === 'error') this.options.onTransportError?.(event.message); if (!['connecting','connected'].includes(this.state)) return; if ((event.type === 'state' && (event.state === 'lost' || event.state === 'error')) || event.type === 'error') { this.transition(event.type === 'error' || event.state === 'error' ? 'error' : 'lost'); this.version = '—'; queueMicrotask(() => { if (generation === this.generation && (this.state === 'lost' || this.state === 'error')) void this.cleanup().catch(() => {}) }) } })
+    const generation = ++this.generation; this.transition('connecting'); this.version = '—'
     let timer: ReturnType<typeof setTimeout> | undefined
-    const opening = transport.connect({ ...this.activeConfig })
-    void opening.then(() => { if (generation !== this.generation) void transport.disconnect() }, () => {})
     try {
+      // A lost transport may already be closing asynchronously. Reserve the
+      // connecting state immediately, but do not create a new native handle
+      // until every caller observes the same completed cleanup operation.
+      if (this.cleanupPending || this.transport) await this.cleanup()
+      if (generation !== this.generation || this.disposed) throw Error('Connection cancelled')
+      const transport = this.factory({ ...this.settings }); this.transport = transport
+      this.unsubscribe = transport.subscribe(event => { if (generation !== this.generation) return; if (event.type === 'error') this.options.onTransportError?.(event.message); if (!['connecting','connected'].includes(this.state)) return; if ((event.type === 'state' && (event.state === 'lost' || event.state === 'error')) || event.type === 'error') { this.transition(event.type === 'error' || event.state === 'error' ? 'error' : 'lost'); this.version = '—'; queueMicrotask(() => { if (generation === this.generation && (this.state === 'lost' || this.state === 'error')) void this.cleanup().catch(() => {}) }) } })
+      const opening = transport.connect({ ...this.activeConfig })
+      void opening.then(() => { if (generation !== this.generation) void transport.disconnect().catch(() => {}) }, () => {})
       await Promise.race([opening, new Promise<never>((_, reject) => { this.cancelConnect = () => reject(Error('Connection cancelled')); timer = setTimeout(() => reject(Error('Connection timed out')), this.activeConfig.timeoutMs) })])
       if (generation !== this.generation) throw Error('Connection cancelled')
       if (this.state !== 'connecting') throw Error('Connection interrupted')
       this.session = new LineSession(transport, 8192, endings[this.activeConfig.lineEnding]); this.transition('connected'); return this.result(`${this.options.label ?? 'SIM-01'} ready`)
     } catch (error) {
-      if (generation === this.generation) { if (this.state === 'connecting') this.transition('error'); this.unsubscribe?.(); this.unsubscribe = undefined; this.transport = undefined; ++this.generation; void transport.disconnect(); void opening.then(() => transport.disconnect(), () => {}) }
+      if (generation === this.generation) { if (this.state === 'connecting') this.transition('error'); ++this.generation; this.cancelConnect = undefined; void this.cleanup().catch(() => {}) }
       throw error
     } finally { if (timer) clearTimeout(timer); if (generation === this.generation) this.cancelConnect = undefined }
   }
@@ -74,6 +81,14 @@ export class ConnectionManager {
     return this.command(action)
   }
   async disconnect(lost = false): Promise<void> { if (this.state === 'disconnected') return; if (this.state === 'disconnecting') throw Error('Disconnect already active'); ++this.generation; this.cancelConnect?.(); this.cancelConnect = undefined; this.transition('disconnecting'); try { await this.cleanup(); this.version = '—'; this.transition(lost ? 'lost' : 'disconnected') } catch (error) { this.transition('error'); throw error } }
-  private async cleanup() { this.commandPending = false; this.session?.dispose(); this.session = undefined; this.unsubscribe?.(); this.unsubscribe = undefined; const transport = this.transport; this.transport = undefined; await transport?.disconnect() }
+  private cleanup(): Promise<void> {
+    if (this.cleanupPending) return this.cleanupPending
+    this.commandPending = false; this.session?.dispose(); this.session = undefined; this.unsubscribe?.(); this.unsubscribe = undefined
+    const transport = this.transport; this.transport = undefined
+    if (!transport) return Promise.resolve()
+    const pending = transport.disconnect().finally(() => { if (this.cleanupPending === pending) this.cleanupPending = undefined })
+    this.cleanupPending = pending
+    return pending
+  }
   async dispose() { this.disposed = true; try { await this.disconnect() } finally { this.listeners.clear() } }
 }

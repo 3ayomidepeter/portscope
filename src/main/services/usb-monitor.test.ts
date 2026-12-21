@@ -3,12 +3,15 @@ import type { DiscoveredPort, DiscoveryResult } from '../../shared/contracts'
 import type { UsbDeviceInfo } from '../../shared/contracts/usb'
 import type { UsbDiscoveryOutcome, UsbObservation } from './usb-types'
 import { DeviceMonitor } from './device-monitor'
+import { normalizeUsbInventory } from './usb-discovery'
+import type { UsbInventoryNode } from './usb-types'
 
 const serialPort = (path: string): DiscoveredPort => ({ path, category: 'serial', transport: 'serial', sources: ['serialport'] })
 const serialResult = (paths: string[] = []): DiscoveryResult => ({ ports: paths.map(serialPort), providers: [{ source: 'serialport', status: 'ok' }], partial: false, completedAt: '2026-04-01T00:00:00.000Z' })
 const device = (extra: Partial<UsbDeviceInfo> = {}): UsbDeviceInfo => ({ name: 'USB phone', vendorId: '04E8', productId: '6860', classification: 'composite', source: 'windows-pnp', interfaces: [], serialPorts: [], ...extra })
 const observation = (instanceId = 'private-device-one', extra: Partial<UsbDeviceInfo> = {}): UsbObservation => ({ instanceId, device: device(extra) })
 const outcome = (observations: UsbObservation[], status: UsbDiscoveryOutcome['status'] = 'ok'): UsbDiscoveryOutcome => ({ observations, status, completedAt: '2026-04-01T00:00:00.000Z' })
+const inventoryOutcome = (nodes: UsbInventoryNode[], status: UsbDiscoveryOutcome['status'] = 'ok') => normalizeUsbInventory({ nodes, source: 'windows-pnp', status })
 const monitors: DeviceMonitor[] = []
 const fixture = (options: ConstructorParameters<typeof DeviceMonitor>[1] = {}) => {
   let serial = serialResult(), usb = outcome([])
@@ -24,6 +27,96 @@ const fixture = (options: ConstructorParameters<typeof DeviceMonitor>[1] = {}) =
 afterEach(() => { for (const monitor of monitors.splice(0)) monitor.dispose(); vi.useRealTimers() })
 
 describe('USB inventory in the device monitor', () => {
+  it('canonicalizes optional metadata, ordering and volatile fields before comparing snapshots', async () => {
+    const f = fixture(), first = observation('private-one', { name: 'USB phone', vendorId: '04E8', revision: '041A', driver: { name: 'usbccgp', provider: 'Microsoft' },
+      interfaces: [{ kind: 'function', interfaceNumber: 0, name: 'MTP', serialPorts: [] }, { kind: 'function', interfaceNumber: 3, driver: { name: 'modem', version: '1.0' }, serialPorts: ['COM13', 'COM14'] }], serialPorts: ['COM13', 'COM14'],
+    })
+    f.setUsb(outcome([first])); const initial = await f.monitor.refresh()
+    const reordered = observation('PRIVATE-ONE', { ...first.device, name: ' USB phone ', vendorId: '04e8', revision: '041a', driver: { provider: ' Microsoft ', name: 'usbccgp ' },
+      interfaces: [{ serialPorts: ['com14', 'COM13', 'com13'], driver: { version: '1.0', name: ' modem ' }, interfaceNumber: 3, kind: 'function' }, { name: ' MTP ', serialPorts: [], interfaceNumber: 0, kind: 'function' }], serialPorts: ['com14', 'COM13'],
+    })
+    Object.assign(reordered.device, { scannedAt: 'later', observedAt: 'later' })
+    Object.assign(reordered.device.driver!, { scannedAt: 'later' })
+    Object.assign(reordered.device.interfaces[0], { scannedAt: 'later' })
+    f.setUsb({ ...outcome([reordered]), completedAt: '2026-04-01T01:00:00.000Z' })
+    const unchanged = await f.monitor.refresh()
+    expect(unchanged.revision).toBe(initial.revision)
+    expect(unchanged.events).toEqual(initial.events)
+    expect(unchanged.usb?.devices).toEqual(initial.usb?.devices)
+    expect(JSON.stringify(unchanged)).not.toMatch(/scannedAt|observedAt/)
+  })
+
+  it('keeps previously observed optional values on successful scans and accepts actual new values', async () => {
+    const f = fixture()
+    f.setUsb(outcome([observation('private-one', { manufacturer: 'Maker', revision: '0100', deviceClass: 239, deviceSubclass: 2, deviceProtocol: 1, busNumber: 1, deviceAddress: 5,
+      driver: { name: 'usbccgp', provider: 'Microsoft', version: '1.0', inf: 'usb.inf' },
+    })]))
+    const initial = await f.monitor.refresh()
+    f.setUsb(outcome([observation('private-one', { classification: 'device' })]))
+    const omitted = await f.monitor.refresh()
+    expect(omitted.usb?.devices).toEqual(initial.usb?.devices)
+    expect(omitted.revision).toBe(initial.revision)
+    expect(omitted.events).toEqual(initial.events)
+    f.setUsb(outcome([observation('private-one', { revision: '0200', deviceAddress: 6, driver: { version: '2.0' } })]))
+    const changed = await f.monitor.refresh()
+    expect(changed.usb?.devices[0]).toMatchObject({ manufacturer: 'Maker', revision: '0200', deviceAddress: 6, driver: { name: 'usbccgp', version: '2.0', provider: 'Microsoft', inf: 'usb.inf' } })
+    expect(changed.events.map(event => event.type)).toEqual(['detected', 'updated'])
+    expect((await f.monitor.refresh()).events).toEqual(changed.events)
+    f.setUsb(outcome([observation('private-one', { classification: 'device', deviceClass: 0 })]))
+    expect((await f.monitor.refresh()).usb?.devices[0]).toMatchObject({ classification: 'device', deviceClass: 0 })
+  })
+
+  it('uses private OS function identities to retain optional fields without duplicating partial interfaces', async () => {
+    const f = fixture(), parent: UsbInventoryNode = { id: 'private-parent', kind: 'device', name: 'Phone', composite: true }
+    const modem: UsbInventoryNode = { id: 'private-modem', parentId: parent.id, kind: 'function', interfaceNumber: 3, interfaceClass: 2, name: 'Modem', serialPorts: ['COM13'], driver: { name: 'modem', version: '1.0' } }
+    const mtp: UsbInventoryNode = { id: 'private-mtp', parentId: parent.id, kind: 'function', interfaceNumber: 0, interfaceClass: 6, name: 'MTP' }
+    f.setUsb(inventoryOutcome([parent, modem, mtp])); const initial = await f.monitor.refresh()
+    f.setUsb(inventoryOutcome([{ ...parent, composite: undefined }, { id: mtp.id, parentId: parent.id, kind: 'function' }, { id: modem.id, parentId: parent.id, kind: 'function', serialPorts: ['com13'] }]))
+    const missing = await f.monitor.refresh()
+    expect(missing.usb?.devices).toEqual(initial.usb?.devices)
+    expect(missing.revision).toBe(initial.revision)
+    f.setUsb(inventoryOutcome([parent, { id: modem.id, parentId: parent.id, kind: 'function', driver: { version: '2.0' } }], 'partial'))
+    const partial = await f.monitor.refresh()
+    expect(partial.usb?.devices[0].interfaces).toHaveLength(2)
+    expect(partial.usb?.devices[0].interfaces.find(info => info.interfaceNumber === 3)).toMatchObject({ name: 'Modem', interfaceClass: 2, serialPorts: ['COM13'], driver: { name: 'modem', version: '2.0' } })
+    expect(partial.events.map(event => event.type)).toEqual(['detected', 'updated', 'discovery-failed'])
+    expect((await f.monitor.refresh()).events).toEqual(partial.events)
+    expect(JSON.stringify(partial)).not.toMatch(/private-|interfaceInstances|instanceId/)
+  })
+
+  it('keeps equal descriptor functions independent and never transfers metadata by interface number', async () => {
+    const f = fixture(), parent: UsbInventoryNode = { id: 'parent', kind: 'device' }
+    const first: UsbInventoryNode = { id: 'function-a', parentId: parent.id, kind: 'function', interfaceNumber: 3, driver: { name: 'driver-a' } }
+    const second: UsbInventoryNode = { id: 'function-b', parentId: parent.id, kind: 'function', interfaceNumber: 3, driver: { name: 'driver-b' } }
+    f.setUsb(inventoryOutcome([parent, first, second])); await f.monitor.refresh()
+    f.setUsb(inventoryOutcome([parent, { ...first, driver: undefined }, { ...second, driver: undefined }]))
+    const omitted = await f.monitor.refresh()
+    expect(omitted.usb?.devices[0].interfaces.map(info => info.driver?.name).sort()).toEqual(['driver-a', 'driver-b'])
+    expect(omitted.events.map(event => event.type)).toEqual(['detected'])
+    f.setUsb(inventoryOutcome([parent, { ...first, id: 'replacement-function', driver: undefined }]))
+    const replaced = await f.monitor.refresh()
+    expect(replaced.usb?.devices[0].interfaces).toEqual([{ kind: 'function', interfaceNumber: 3, serialPorts: [] }])
+    expect(replaced.events.at(-1)).toMatchObject({ type: 'updated', scope: 'usb' })
+  })
+
+  it('preserves complete topology removals and clears retained evidence after physical or interface removal', async () => {
+    const f = fixture(), parent: UsbInventoryNode = { id: 'private-parent', kind: 'device', manufacturer: 'Old maker', revision: '0100' }
+    const child: UsbInventoryNode = { id: 'private-child', parentId: parent.id, kind: 'function', name: 'Old function', serialPorts: ['COM13'], driver: { name: 'old-driver' } }
+    f.setUsb(inventoryOutcome([parent, child])); const initial = await f.monitor.refresh()
+    f.setUsb(inventoryOutcome([parent])); const removedInterface = await f.monitor.refresh()
+    expect(removedInterface.usb?.devices[0]).toMatchObject({ interfaces: [], serialPorts: [] })
+    expect(removedInterface.events.at(-1)).toMatchObject({ type: 'updated', scope: 'usb' })
+    f.setUsb(inventoryOutcome([parent, { id: child.id, parentId: parent.id, kind: 'function' }]))
+    expect((await f.monitor.refresh()).usb?.devices[0].interfaces).toEqual([{ kind: 'function', serialPorts: [] }])
+    f.setUsb(inventoryOutcome([])); const removed = await f.monitor.refresh()
+    expect(removed.usb?.devices).toEqual([])
+    f.setUsb(inventoryOutcome([{ id: parent.id, kind: 'device' }])); const returned = await f.monitor.refresh()
+    expect(returned.usb?.devices[0].deviceKey).not.toBe(initial.usb?.devices[0].deviceKey)
+    expect(returned.usb?.devices[0].manufacturer).toBeUndefined()
+    expect(returned.usb?.devices[0].revision).toBeUndefined()
+    expect(returned.events.slice(-2).map(event => event.type)).toEqual(['removed', 'detected'])
+  })
+
   it('assigns opaque keys, detects physical arrival/removal once, and clears private properties from snapshots', async () => {
     const f = fixture(), raw = observation()
     Object.assign(raw.device, { instanceId: 'private-leak', serialNumber: 'private-serial' })

@@ -123,7 +123,10 @@ export function normalizeUsbInventory(inventory: UsbInventory, serial: readonly 
   const observations = [...devices].map(([id, { device, interfaces }]) => {
     device.interfaces = [...interfaces.values()].sort((a, b) => (a.interfaceNumber ?? 256) - (b.interfaceNumber ?? 256) || (a.alternateSetting ?? 0) - (b.alternateSetting ?? 0) || JSON.stringify(a).localeCompare(JSON.stringify(b)))
     device.serialPorts = [...new Set(device.serialPorts)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-    return { instanceId: `${inventory.source}:${id}`, device }
+    return { instanceId: `${inventory.source}:${id}`, device,
+      interfaceInstances: [...interfaces].map(([instanceId, info]) => ({ instanceId: `${inventory.source}:${instanceId}`, info }))
+        .sort((a, b) => a.instanceId.localeCompare(b.instanceId)),
+    }
   }).sort((a, b) => a.instanceId.localeCompare(b.instanceId))
   return { status: inventory.status === 'ok' && incomplete ? 'partial' : inventory.status, observations,
     ...(inventory.message ? { message: inventory.message } : incomplete ? { message: 'Some USB functions could not be mapped from available OS relationships.' } : {}),

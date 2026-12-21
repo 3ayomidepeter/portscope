@@ -19,6 +19,9 @@ npm run smoke:discovery # builds, then verifies real discovery/UI and simulator 
 npm run test:emulator:python # pytest in the existing .venv
 npm run test:emulator:integration # separate Python process, real localhost TCP
 npm run smoke:emulator # builds, then verifies Python TCP through the Electron UI
+npm run test:serial:config # validates workflow YAML and serial test isolation
+npm run test:serial:integration # Linux-only real native serialport/PySerial PTYs
+npm run smoke:serial # Linux-only isolated Electron virtual serial walkthrough
 npm run pack:win  # unpacked Windows x64 preview
 npm run dist:win  # unsigned NSIS installer
 npm run dist:portable # unsigned portable executable
@@ -47,7 +50,7 @@ Connect SIM-01 to use the simulator command input. Supported commands are PING, 
 
 ### Independent Python emulator
 
-The emulator runtime uses Python's standard library. Python 3.13.17 and pytest 9.2.0 are installed in the existing `.venv`; `pip check` reports no broken requirements. No Python or npm dependencies were added for this feature. From the repository root, start it in one PowerShell terminal:
+The TCP emulator runtime uses Python's standard library; the optional Linux virtual serial fixture uses PySerial 3.5. Python 3.13.17, pytest 9.2.0 and PySerial 3.5 are installed in the existing `.venv`; `pip check` reports no broken requirements. The pinned [Python requirements](./emulator/requirements.txt) include both test/serial dependencies; no npm dependency upgrade is required. From the repository root, start TCP in one PowerShell terminal:
 
 ```powershell
 Set-Location emulator
@@ -60,9 +63,17 @@ Only `127.0.0.1` is permitted; the renderer cannot supply a hostname or executab
 
 The Python tests and opt-in TypeScript integration suite use dynamically allocated ports. The Electron emulator smoke uses a fresh profile, starts a separate Python process, drives actual UI controls, confirms a unique reply against the Python trace, stops/restarts Python, checks independent simulator recovery and attempts real read-only discovery. Evidence and theme screenshots go under ignored `out/emulator-smoke/`. These tests require the existing `.venv`, or a test-only `PORTSCOPE_TEST_PYTHON` absolute executable path; this variable is never read by the production transport. See [emulator/README.md](./emulator/README.md) for setup, protocol, bounds and fault flags. No emulator is included in installers.
 
-### Built-in simulator and hardware discovery
-
 Phase 9D's focused implementation inventory and verification evidence are recorded in [emulator/VERIFICATION.md](./emulator/VERIFICATION.md), including real Python-process communication, Electron UI checks and remaining platform limits.
+
+### Linux virtual serial integration
+
+[SERIAL_INTEGRATION.md](./SERIAL_INTEGRATION.md) documents an independent PySerial backend and a Linux harness that allocates two raw PTYs. The tests use the actual `serialport` native binding through the same connection manager, line session and serial adapter. They never select an existing physical device. TCP remains available unchanged, and normal Electron/React physical communication remains disabled.
+
+On Linux, create `.venv`, install `emulator/requirements.txt`, then run `npm run test:emulator:python`, `npm run test:serial:integration` and `xvfb-run -a npm run smoke:serial` sequentially. The new [Linux virtual serial workflow](./.github/workflows/serial-integration.yml) configures that environment and preserves Electron sandboxing. The separate Electron test window verifies native serial operation without introducing production serial controls. Test outputs stay under ignored `test-results/serial-integration/`, outside packaged application files.
+
+On Windows the PTY cases explicitly skip; that is not evidence of real serial execution. No Windows virtual drivers, physical COM communication, firmware operations or installer builds are involved. Serial timeout recovery requires resetting/replacing the controlled fixture before reopening: a protocol without request IDs cannot safely attribute delayed replies merely by reopening a port. See the integration guide for byte-counting semantics, cleanup and exact Linux commands.
+
+### Built-in simulator and hardware discovery
 
 Connect SIM-01, read version, ping, simulate unplug and reconnect; firmware remains blank until read again. Refresh physical devices and compare COM paths against Windows Device Manager under **Ports (COM & LPT)** and **Modems** (modem Properties → Modem shows its port). A USB modem can be present in Windows CIM while absent from `SerialPort.list()`. The explorer labels the device category and discovery sources; the inspector shows available VID/PID, OS status and conflicting provider metadata. `OK` is the OS-reported status, not proof that a port is free or can be opened. Redact identifiers before sharing evidence. Metadata varies by driver/platform; no signed package has been built.
 
@@ -88,6 +99,8 @@ Phase 9B local verification: 92 targeted Vitest scenarios and nine legacy simula
 Enumeration runs only in main: Windows uses fixed PnP queries and exact OS parent relationships, Linux uses read-only sysfs attributes, and macOS uses cached I/O Registry properties. Equal VID/PID values never establish a parent relationship or merge independent devices. No extra dependency was installed. Windows bus/address are omitted because PnP address properties do not mean USB device address. macOS bus number, driver details and serial correlation are not currently available. Linux/macOS providers have mocked coverage but have not been executed on native hosts in this phase. See [ARCHITECTURE.md](./ARCHITECTURE.md) for provider bounds and metadata semantics.
 
 USB uses the existing automatic monitoring schedule and manual Refresh action. Failed/partial scans retain uncertain devices with a stale warning. A confirmed parent arrival/removal produces one parent event rather than repeated same-scan events for its serial functions. Removed USB selections clear live fields, retain historical console entries and leave simulator sessions unchanged. Very brief unplug/replug between successful snapshots may be unobservable; location identifiers alone do not prove physical reconnection identity.
+
+USB comparisons normalize ordering, identifier formatting and text. Optional descriptors/driver fields retain their last reported values while the same OS node remains present, so temporarily omitted properties do not produce alternating update events. New explicit values still update the device; complete scans still remove absent interfaces, associations and devices. Confirmed removal clears retained evidence. This is cached evidence, not a claim that an omitted property was freshly re-read; no metadata is invented.
 
 Focused verification:
 

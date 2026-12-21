@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'">
+  <title>PortScope virtual serial integration fixture</title>
+</head>
+<body>
+  <h1>Virtual serial test fixture</h1>
+  <p>Linux PTY integration only. This window is not part of the production application.</p>
+  <output id="state">disconnected</output>
+  <button id="connect" type="button">Connect owned virtual serial endpoint</button>
+  <button id="disconnect" type="button" disabled>Disconnect</button>
+  <form id="terminal">
+    <label>Command <input id="command" maxlength="512" value="PING"></label>
+    <button id="send" type="submit" disabled>Send</button>
+  </form>
+  <pre id="reply"></pre>
+  <pre id="error" role="alert"></pre>
+  <script src="./serial-smoke-renderer.js"></script>
+</body>
+</html>

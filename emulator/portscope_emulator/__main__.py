@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import suppress
 
 from .config import HOST, EmulatorConfig
@@ -17,7 +18,10 @@ def emit(message: dict[str, object]) -> None:
     print(json.dumps(message, separators=(",", ":"), ensure_ascii=True), flush=True)
 
 
-def watch_stdin(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+def watch_stdin(
+    loop: asyncio.AbstractEventLoop, stop: asyncio.Event,
+    on_control: Callable[[str], None] | None = None,
+) -> None:
     """A daemon raw-fd reader works with Windows pipes without buffered-I/O locks."""
     def request_stop() -> None:
         with suppress(RuntimeError):
@@ -38,6 +42,9 @@ def watch_stdin(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
                     if line.rstrip(b"\r") == b"SHUTDOWN":
                         request_stop()
                         return
+                    if line.rstrip(b"\r") == b"RESET" and on_control is not None:
+                        with suppress(RuntimeError):
+                            loop.call_soon_threadsafe(on_control, "RESET")
                 if len(pending) > 64:
                     request_stop()
                     return

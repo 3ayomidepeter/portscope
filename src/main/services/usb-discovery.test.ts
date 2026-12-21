@@ -29,6 +29,17 @@ describe('USB metadata and OS composite mapping', () => {
     expect(result.observations.map(row => row.device.serialPorts)).toEqual([['COM13'], ['COM14']])
     expect(JSON.stringify(result.observations)).not.toContain('COM3')
   })
+  it('retains exact private function identities independently of descriptor equality and provider order', () => {
+    const nodes = [device('unit'), fn('private-function-b', 'unit'), fn('private-function-a', 'unit')]
+    const first = normalizeUsbInventory(inventory(nodes)), reversed = normalizeUsbInventory(inventory([...nodes].reverse()))
+    expect(reversed).toEqual(first)
+    expect(first.observations[0].interfaceInstances).toEqual([
+      { instanceId: 'windows-pnp:PRIVATE-FUNCTION-A', info: { kind: 'function', serialPorts: [] } },
+      { instanceId: 'windows-pnp:PRIVATE-FUNCTION-B', info: { kind: 'function', serialPorts: [] } },
+    ])
+    expect(first.observations[0].device.interfaces).toHaveLength(2)
+    expect(JSON.stringify(first.observations[0].device)).not.toMatch(/PRIVATE|instanceId|interfaceInstances/)
+  })
   it('keeps physical devices behind hubs separate and follows multilevel function ancestry', () => {
     const result = normalizeUsbInventory(inventory([device('hub', { deviceClass: 9 }), device('phone', { parentId: 'hub' }), fn('function', 'phone'), fn('modem', 'function')]), [{ path: 'COM13', instanceId: 'modem' }])
     expect(result.observations).toHaveLength(2)

@@ -55,7 +55,10 @@ function reliableKey(identity?: DeviceIdentity): string | undefined {
 function publicDriver(driver?: UsbDriverInfo): UsbDriverInfo | undefined {
   if (!driver) return undefined
   const result: UsbDriverInfo = {}
-  for (const field of ['name', 'provider', 'version', 'inf'] as const) if (driver[field]) result[field] = driver[field]
+  for (const field of ['name', 'provider', 'version', 'inf'] as const) {
+    const value = driver[field]?.trim()
+    if (value) result[field] = value
+  }
   return Object.keys(result).length ? result : undefined
 }
 
@@ -80,14 +83,24 @@ function mergeUsbInterfaces(previous: UsbInterfaceInfo[], current: UsbInterfaceI
 function publicUsb(device: UsbDeviceInfo, platform: NodeJS.Platform): UsbDeviceInfo {
   const paths = (values: string[]) => [...new Set(values.flatMap(value => { const path = normalizePortPath(value, platform); return path ? [path] : [] }))].sort()
   const result: UsbDeviceInfo = { classification: device.classification, source: device.source, interfaces: [], serialPorts: paths(device.serialPorts) }
-  for (const field of ['name', 'manufacturer', 'vendorId', 'productId', 'revision'] as const) if (device[field]) result[field] = device[field]
+  for (const field of ['name', 'manufacturer'] as const) {
+    const value = device[field]?.trim()
+    if (value) result[field] = value
+  }
+  for (const field of ['vendorId', 'productId', 'revision'] as const) {
+    const value = device[field]?.trim().toUpperCase()
+    if (value) result[field] = value
+  }
   for (const field of ['deviceClass', 'deviceSubclass', 'deviceProtocol', 'busNumber', 'deviceAddress'] as const) if (device[field] !== undefined) result[field] = device[field]
   const driver = publicDriver(device.driver)
   if (driver) result.driver = driver
   const interfaces = device.interfaces.map(info => {
     const current: UsbInterfaceInfo = { kind: info.kind, serialPorts: paths(info.serialPorts) }
     for (const field of ['interfaceNumber', 'alternateSetting', 'interfaceClass', 'interfaceSubclass', 'interfaceProtocol'] as const) if (info[field] !== undefined) current[field] = info[field]
-    for (const field of ['name', 'osClass'] as const) if (info[field]) current[field] = info[field]
+    for (const field of ['name', 'osClass'] as const) {
+      const value = info[field]?.trim()
+      if (value) current[field] = value
+    }
     const interfaceDriver = publicDriver(info.driver)
     if (interfaceDriver) current.driver = interfaceDriver
     return current
@@ -97,6 +110,26 @@ function publicUsb(device: UsbDeviceInfo, platform: NodeJS.Platform): UsbDeviceI
   result.interfaces = interfaces.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
   return result
 }
+
+/** Missing optional properties are unknown, not confirmed metadata deletions.
+ * Retain evidence only for the same continuously observed OS node. Complete
+ * scans remain authoritative for topology and serial-port associations. */
+function retainUsbMetadata(previous: UsbDeviceInfo, current: UsbDeviceInfo, incomplete: boolean, platform: NodeJS.Platform): UsbDeviceInfo {
+  return publicUsb({ ...previous, ...current,
+    classification: current.classification === 'device' && current.deviceClass === undefined ? previous.classification : current.classification,
+    driver: { ...previous.driver, ...current.driver },
+    serialPorts: incomplete ? [...previous.serialPorts, ...current.serialPorts] : current.serialPorts,
+    interfaces: incomplete ? mergeUsbInterfaces(previous.interfaces, current.interfaces) : current.interfaces,
+  }, platform)
+}
+
+function retainInterfaceMetadata(previous: UsbInterfaceInfo, current: UsbInterfaceInfo, incomplete: boolean): UsbInterfaceInfo {
+  return { ...previous, ...current, driver: { ...previous.driver, ...current.driver },
+    serialPorts: incomplete ? [...previous.serialPorts, ...current.serialPorts] : current.serialPorts,
+  }
+}
+
+interface ObservedUsb { device: UsbDeviceInfo; interfaces?: Map<string, UsbInterfaceInfo> }
 
 function usbLabel(device: UsbDeviceInfo): string {
   return device.name || (device.vendorId && device.productId ? `${device.vendorId}:${device.productId}` : 'USB device')
@@ -113,6 +146,7 @@ export class DeviceMonitor {
   private readonly identities = new Map<string, DeviceIdentity>()
   private readonly retired = new Map<string, RetiredDevice>()
   private readonly usbInstances = new Map<string, UsbDevice>()
+  private readonly usbInterfaces = new Map<string, Map<string, UsbInterfaceInfo>>()
   private value: DeviceSnapshot = { ports: [], providers: [], partial: false, completedAt: '', revision: 0, monitoring: 'polling', stalePaths: [], events: [] }
   private unsubscribe?: () => void
   private pollTimer?: ReturnType<typeof setTimeout>
@@ -191,6 +225,7 @@ export class DeviceMonitor {
       this.identities.clear()
       this.retired.clear()
       this.usbInstances.clear()
+      this.usbInterfaces.clear()
       this.backend.dispose()
     }
   }
@@ -266,24 +301,49 @@ export class DeviceMonitor {
   private acceptUsbOutcome(outcome: UsbDiscoveryOutcome): UsbChanges {
     const events: HardwareEvent[] = [], detectedPorts = new Set<string>(), removedPorts = new Set<string>()
     const incomplete = outcome.status !== 'ok'
-    const incoming = new Map<string, UsbDeviceInfo>()
+    const incoming = new Map<string, ObservedUsb>()
     // Sort normalized observations first so provider row order and duplicate
     // physical nodes cannot generate spurious metadata updates.
     const observations = (outcome.status === 'ok' || outcome.status === 'partial' ? outcome.observations : [])
-      .map(observation => ({ instanceId: this.platform === 'win32' ? observation.instanceId.toUpperCase() : observation.instanceId, device: publicUsb(observation.device, this.platform) }))
+      .map(observation => {
+        const normalizeIdentity = (value: string) => this.platform === 'win32' ? value.toUpperCase() : value
+        const device = publicUsb(observation.device, this.platform)
+        const interfaces = observation.interfaceInstances ? new Map(observation.interfaceInstances.map(row => [normalizeIdentity(row.instanceId),
+          publicUsb({ ...device, interfaces: [row.info] }, this.platform).interfaces[0],
+        ])) : undefined
+        return { instanceId: normalizeIdentity(observation.instanceId), device, interfaces }
+      })
       .sort((a, b) => JSON.stringify(a.device).localeCompare(JSON.stringify(b.device)))
-    for (const { instanceId, device } of observations) {
+    for (const { instanceId, device, interfaces } of observations) {
       if (!instanceId) continue
       const previous = incoming.get(instanceId)
-      incoming.set(instanceId, previous ? publicUsb({ ...previous, ...device, serialPorts: [...previous.serialPorts, ...device.serialPorts], interfaces: mergeUsbInterfaces(previous.interfaces, device.interfaces) }, this.platform) : device)
+      if (!previous) { incoming.set(instanceId, { device, interfaces }); continue }
+      const combined = retainUsbMetadata(previous.device, device, true, this.platform)
+      const combinedInterfaces = interfaces && previous.interfaces ? new Map(previous.interfaces) : undefined
+      if (combinedInterfaces && interfaces) for (const [id, info] of interfaces) {
+        const old = combinedInterfaces.get(id)
+        combinedInterfaces.set(id, old ? retainInterfaceMetadata(old, info, true) : info)
+      }
+      if (combinedInterfaces) combined.interfaces = [...combinedInterfaces.values()]
+      incoming.set(instanceId, { device: publicUsb(combined, this.platform), interfaces: combinedInterfaces })
     }
     const next = new Map<string, UsbDevice>()
+    const nextInterfaces = new Map<string, Map<string, UsbInterfaceInfo>>()
     for (const [instanceId, observed] of incoming) {
       const previous = this.usbInstances.get(instanceId)
-      const device = incomplete && previous ? publicUsb({ ...previous, ...observed,
-        serialPorts: [...previous.serialPorts, ...observed.serialPorts], interfaces: mergeUsbInterfaces(previous.interfaces, observed.interfaces),
-        driver: { ...previous.driver, ...observed.driver },
-      }, this.platform) : observed
+      let device = previous ? retainUsbMetadata(previous, observed.device, incomplete, this.platform) : observed.device
+      if (observed.interfaces) {
+        const oldInterfaces = this.usbInterfaces.get(instanceId)
+        const interfaces = incomplete ? new Map(oldInterfaces) : new Map<string, UsbInterfaceInfo>()
+        for (const [id, info] of observed.interfaces) {
+          const old = oldInterfaces?.get(id)
+          interfaces.set(id, old ? retainInterfaceMetadata(old, info, incomplete) : info)
+        }
+        // Private OS identity, not descriptors or interface numbers, establishes
+        // whether optional metadata belongs to the same function across scans.
+        device = publicUsb({ ...device, interfaces: [...interfaces.values()] }, this.platform)
+        nextInterfaces.set(instanceId, interfaces)
+      }
       const current: UsbDevice = { ...device, deviceKey: previous?.deviceKey ?? `usb-${++this.nextUsbKey}` }
       next.set(instanceId, current)
       if (!previous) {
@@ -293,7 +353,11 @@ export class DeviceMonitor {
     }
     for (const [instanceId, previous] of this.usbInstances) {
       if (next.has(instanceId)) continue
-      if (incomplete) next.set(instanceId, previous)
+      if (incomplete) {
+        next.set(instanceId, previous)
+        const interfaces = this.usbInterfaces.get(instanceId)
+        if (interfaces) nextInterfaces.set(instanceId, interfaces)
+      }
       else {
         events.push(this.event('removed', usbLabel(previous), undefined, 'usb'))
         for (const path of previous.serialPorts) removedPorts.add(path)
@@ -301,6 +365,8 @@ export class DeviceMonitor {
     }
     this.usbInstances.clear()
     for (const [instanceId, device] of next) this.usbInstances.set(instanceId, device)
+    this.usbInterfaces.clear()
+    for (const [instanceId, interfaces] of nextInterfaces) this.usbInterfaces.set(instanceId, interfaces)
     const failure = ['partial', 'error'].includes(outcome.status) ? outcome.status : ''
     if (failure && failure !== this.usbFailure) events.push(this.event('discovery-failed', undefined, undefined, 'usb'))
     this.usbFailure = failure

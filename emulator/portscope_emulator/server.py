@@ -1,16 +1,11 @@
 """Bounded asyncio server. Only loopback TCP is used; no physical device is opened."""
 
 import asyncio
-from collections.abc import Callable
 from contextlib import suppress
-from typing import Any
 
 from .config import HOST, MAX_REQUEST_BYTES, EmulatorConfig
 from .device import Device
-from .faults import transmit
-from .protocol import ProtocolError, encode_response, parse_request
-
-Trace = Callable[[dict[str, Any]], None]
+from .processor import RequestProcessor, Trace
 
 
 class EmulatorServer:
@@ -18,6 +13,7 @@ class EmulatorServer:
         self.config = config
         self.device = device or Device()
         self._trace = trace
+        self._processor = RequestProcessor(config, self.device, trace)
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -68,21 +64,7 @@ class EmulatorServer:
                     if error.partial:
                         await self._error(writer, "MALFORMED_INPUT")
                     break
-                try:
-                    request = parse_request(line[:-1])
-                except ProtocolError as error:
-                    await self._error(writer, error.code)
-                    if error.code == "MESSAGE_TOO_LONG":
-                        break
-                    continue
-                response = self.device.respond(request)
-                if self._trace is not None:
-                    self._trace({
-                        "event": "request", "command": request.text,
-                        "reply": response if self.config.fault == "none" else None,
-                        "fault": self.config.fault,
-                    })
-                if not await transmit(writer, encode_response(response), self.config):
+                if not await self._processor.process(line[:-1], writer):
                     break
         except (ConnectionError, OSError, TimeoutError):
             pass  # A disconnected/idle/non-reading client does not affect other sessions.
@@ -93,9 +75,7 @@ class EmulatorServer:
                 await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
 
     async def _error(self, writer: asyncio.StreamWriter, code: str) -> None:
-        # Protocol errors remain readable even when response faults are selected.
-        writer.write(encode_response(f"ERR {code}"))
-        await asyncio.wait_for(writer.drain(), timeout=self.config.write_timeout)
+        await self._processor.error(writer, code)
 
     async def close(self) -> None:
         if self._close_task is None:

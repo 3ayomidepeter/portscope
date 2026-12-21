@@ -40,3 +40,33 @@ class EmulatorConfig:
                 raise ValueError(f"{field} must be a finite number from 0.01 to 3600 seconds")
             if not isfinite(value) or not 0.01 <= value <= 3600:
                 raise ValueError(f"{field} must be a finite number from 0.01 to 3600 seconds")
+
+
+@dataclass(frozen=True)
+class SerialConfig:
+    """Serial framing; endpoint allocation is owned separately by the test harness."""
+
+    baud_rate: int = 115200
+    data_bits: int = 8
+    stop_bits: float = 1
+    parity: str = "none"
+    flow_control: str = "none"
+
+    def __post_init__(self) -> None:
+        if type(self.baud_rate) is not int or not 50 <= self.baud_rate <= 4_000_000:
+            raise ValueError("baud_rate must be an integer from 50 to 4000000")
+        if type(self.data_bits) is not int or self.data_bits not in (5, 6, 7, 8):
+            raise ValueError("data_bits must be 5, 6, 7 or 8")
+        if type(self.stop_bits) not in (int, float) or self.stop_bits not in (1, 1.5, 2):
+            raise ValueError("stop_bits must be 1, 1.5 or 2")
+        if self.parity not in ("none", "even", "odd", "mark", "space"):
+            raise ValueError("parity must be none, even, odd, mark or space")
+        if self.flow_control not in ("none", "rtscts", "xonxoff"):
+            raise ValueError("flow_control must be none, rtscts or xonxoff")
+
+    def manifest(self) -> dict[str, object]:
+        return {
+            "baudRate": self.baud_rate, "dataBits": self.data_bits,
+            "stopBits": self.stop_bits, "parity": self.parity,
+            "flowControl": self.flow_control,
+        }

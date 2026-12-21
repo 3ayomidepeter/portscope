@@ -1,14 +1,22 @@
 import type { ConnectionConfig, ConnectionState, Transport, TransportEvent } from '../../shared/contracts/transport'
 import { validateConfig } from '../../shared/contracts/transport'
 import { createSimulator } from '../../shared/simulator'
+import { InjectedSerialTransport, type SerialFactory, type SerialTransportOptions } from './injected-serial'
 
-// No native port is instantiated until a fixture protocol and explicit enablement exist.
-export class SerialTransport implements Transport {
-  readonly state: ConnectionState = 'disconnected'
-  async connect(_config: ConnectionConfig): Promise<void> { throw new Error('Physical communication is disabled: approved fixture protocol required') }
-  async write(_data: Uint8Array): Promise<void> { throw new Error('Physical communication is disabled') }
-  async disconnect(): Promise<void> { /* no hardware handle */ }
-  subscribe(_listener: (event: TransportEvent) => void): () => void { return () => {} }
+// No production caller supplies a native factory. The isolated Linux test
+// harness injects only endpoints allocated by its own Python PTY subprocess.
+export class SerialTransport extends InjectedSerialTransport {
+  constructor(private readonly fixtureFactory?: SerialFactory, options: SerialTransportOptions = {}) {
+    super(fixtureFactory ?? (() => { throw Error('Physical communication is disabled: approved fixture protocol required') }), options)
+  }
+  async connect(config: ConnectionConfig): Promise<void> {
+    if (!this.fixtureFactory) throw Error('Physical communication is disabled: approved fixture protocol required')
+    await super.connect(config)
+  }
+  async write(data: Uint8Array): Promise<void> {
+    if (!this.fixtureFactory) throw Error('Physical communication is disabled')
+    await super.write(data)
+  }
 }
 
 export class MockSerialTransport implements Transport {

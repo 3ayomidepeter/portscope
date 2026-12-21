@@ -69,4 +69,34 @@ describe('connection manager', () => {
     expect((await pending).reply).toBe('PONG'); expect(manager.state).toBe('connected')
     await manager.dispose()
   })
+  it.each(['immediate', 'already closing'])('waits for %s native cleanup before creating a replacement session and rejects a duplicate reconnect', async timing => {
+    let finishClose!: () => void
+    class SlowClose extends MockSerialTransport {
+      async disconnect() { await new Promise<void>(resolve => { finishClose = resolve }); await super.disconnect() }
+    }
+    const old = new SlowClose(), next = new MockSerialTransport(), factory = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(next)
+    const manager = new ConnectionManager(factory)
+    await manager.connect(); old.lose(); if (timing === 'already closing') await Promise.resolve()
+    const connecting = manager.connect()
+    expect(manager.state).toBe('connecting'); expect(factory).toHaveBeenCalledTimes(1)
+    await expect(manager.connect()).rejects.toThrow('active')
+    finishClose(); await connecting
+    expect(factory).toHaveBeenCalledTimes(2); expect(old.state).toBe('disconnected')
+    await manager.dispose()
+  })
+  it('awaits already-running cleanup when disposing during a pending request', async () => {
+    let finishClose!: () => void
+    class SlowClose extends MockSerialTransport {
+      async disconnect() { await new Promise<void>(resolve => { finishClose = resolve }); await super.disconnect() }
+    }
+    const transport = new SlowClose(), manager = new ConnectionManager(() => transport)
+    await manager.connect()
+    const pending = manager.command('PING'), rejected = expect(pending).rejects.toThrow('Connection closed')
+    transport.lose(); await Promise.resolve()
+    let disposed = false
+    const disposal = manager.dispose().then(() => { disposed = true })
+    await Promise.resolve(); expect(disposed).toBe(false)
+    finishClose(); await rejected; await disposal
+    expect(disposed).toBe(true); expect(transport.state).toBe('disconnected')
+  })
 })

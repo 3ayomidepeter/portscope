@@ -1,0 +1,57 @@
+name: Linux virtual serial integration
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  virtual-serial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci
+      - name: Create isolated Python environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r emulator/requirements.txt
+          .venv/bin/python -m pip check
+          mkdir -p test-results/serial-integration
+      - name: Validate serial workflow configuration
+        run: npm run test:serial:config
+      - name: Python protocol and real PTY tests
+        shell: bash
+        run: |
+          set -o pipefail
+          .venv/bin/python -m pytest emulator/tests -q --junitxml=test-results/serial-integration/python.xml 2>&1 | tee test-results/serial-integration/python.log
+      - name: Check TypeScript
+        run: npm run typecheck
+      - name: Native serialport integration
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:serial:integration 2>&1 | tee test-results/serial-integration/native.log
+      - name: Prepare Linux Electron sandbox
+        run: bash scripts/ci-linux-sandbox.sh
+      - name: Electron native serial walkthrough
+        shell: bash
+        run: |
+          set -o pipefail
+          xvfb-run -a npm run smoke:serial 2>&1 | tee test-results/serial-integration/electron.log
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PortScope-linux-serial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/serial-integration/
+          if-no-files-found: warn
+          retention-days: 7

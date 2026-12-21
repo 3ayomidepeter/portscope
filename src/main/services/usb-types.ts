@@ -31,7 +31,12 @@ export interface UsbInventory {
   nodes: UsbInventoryNode[]
   message?: string
 }
-export interface UsbObservation { instanceId: string; device: UsbDeviceInfo }
+export interface UsbObservation {
+  instanceId: string
+  device: UsbDeviceInfo
+  /** Private exact OS identities, not descriptor/name heuristics. Never enter IPC. */
+  interfaceInstances?: Array<{ instanceId: string; info: import('../../shared/contracts/usb').UsbInterfaceInfo }>
+}
 export interface UsbDiscoveryOutcome {
   status: UsbSnapshot['status']
   observations: UsbObservation[]
