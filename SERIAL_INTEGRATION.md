@@ -45,6 +45,10 @@ npm ci
 python3.13 -m venv .venv
 .venv/bin/python -m pip install -r emulator/requirements.txt
 .venv/bin/python -m pip check
+export PORTSCOPE_TEST_PYTHON="$PWD/.venv/bin/python"
+test -x "$PORTSCOPE_TEST_PYTHON"
+"$PORTSCOPE_TEST_PYTHON" --version
+"$PORTSCOPE_TEST_PYTHON" -c "import serial, pytest"
 .venv/bin/python -m pytest emulator/tests -q
 npm run test:serial:config
 npm run typecheck
@@ -59,6 +63,8 @@ The dedicated [ESM Vitest configuration](./vitest.serial.config.mts) uses `pool:
 All ten original Linux scenarios remain, plus a delayed-response regression performing three connection/read/disposal cycles through real native bindings. A separate main-thread assertion also runs on Windows. Native cleanup assertions run before fixture disposal: the stream must finish opening/closing, its binding must be closed with a null file descriptor, and stream/poller listeners must be cleared. The installed Linux binding stops and destroys its poller before resolving close; it exposes no separate destruction flag. Diagnostic JSON includes process ID, thread ID and `isMainThread` for runner evidence.
 
 `smoke:serial` builds only the isolated test entry and opens a sandboxed Electron fixture window. Its narrow preload/validated IPC accepts connect, disconnect, known commands and status, never a path. The walkthrough sends all seven commands via controls, confirms replies against Python traces, checks byte counts, stops Python, observes native loss in the window, starts a new fixture, reconnects and verifies orderly cleanup. This verifies the real Electron ABI and production communication classes, but **does not add physical serial controls to the normal React UI**. The usual built-in simulator/TCP UI walkthroughs remain separate.
+
+The [smoke builder](./scripts/build-serial-smoke.cjs) externalizes the Python process helpers before Vite's resolver runs and retains their absolute source paths. Bundling these CommonJS helpers would change `__dirname` to the output directory and incorrectly relocate both `.venv` lookup and the Python emulator working directory. The test bundle is local to its checkout and must be rebuilt after moving the checkout. Configuration regression tests compile the actual entry in memory, verify its external helper imports, and check repository-default, explicitly selected and missing interpreter paths without opening a port. The workflow writes `PORTSCOPE_TEST_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python` to `GITHUB_ENV`; later steps, npm, Xvfb and Electron inherit it. An executable/version/dependency preflight runs before Electron. Missing environments still fail, with the attempted interpreter path in the diagnostic.
 
 For an interactive Python-side fixture demonstration:
 

@@ -10,6 +10,9 @@ jobs:
   virtual-serial:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,10 +24,12 @@ jobs:
           python-version: '3.13'
       - run: npm ci
       - name: Create isolated Python environment
+        shell: bash
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install -r emulator/requirements.txt
           .venv/bin/python -m pip check
+          echo "PORTSCOPE_TEST_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python" >> "$GITHUB_ENV"
           mkdir -p test-results/serial-integration
       - name: Validate serial workflow configuration
         run: npm run test:serial:config
@@ -42,6 +47,13 @@ jobs:
           npm run test:serial:integration 2>&1 | tee test-results/serial-integration/native.log
       - name: Prepare Linux Electron sandbox
         run: bash scripts/ci-linux-sandbox.sh
+      - name: Verify serial smoke Python environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$PORTSCOPE_TEST_PYTHON"
+          "$PORTSCOPE_TEST_PYTHON" --version
+          "$PORTSCOPE_TEST_PYTHON" -c "import serial, pytest"
       - name: Electron native serial walkthrough
         shell: bash
         run: |

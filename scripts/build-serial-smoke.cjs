@@ -2,21 +2,20 @@
 const path = require('node:path')
 const { builtinModules } = require('node:module')
 
-async function main() {
-  if (process.platform !== 'linux' && !process.argv.includes('--build-only')) {
-    throw Error('The real serial walkthrough requires Linux PTYs. Windows/macOS execution is unsupported; no substitute transport is used.')
-  }
+function serialSmokeConfig() {
   const root = path.resolve(__dirname, '..')
-  const { build } = await import('vite')
-  await build({
+  return {
     configFile: false,
     plugins: [{
       name: 'external-test-process-helpers',
+      // Run before Vite resolves relative CJS imports to absolute module IDs.
+      // Otherwise these helpers are bundled and __dirname becomes build/.
+      enforce: 'pre',
       resolveId(source, importer) {
         // Keep process helpers in their source directory so their venv/cwd
         // resolution is unchanged. This local absolute path is test-only.
         if (source.endsWith('.cjs') && source.startsWith('.') && importer) {
-          return { id: path.resolve(path.dirname(importer), source), external: true }
+          return { id: path.resolve(path.dirname(importer), source), external: 'absolute' }
         }
       },
     }],
@@ -28,6 +27,14 @@ async function main() {
       lib: { entry: path.join(__dirname, 'serial-smoke-main.ts'), formats: ['cjs'], fileName: () => 'main.cjs' },
       rollupOptions: { external: id => id === 'electron' || id === 'serialport' || id.startsWith('node:') || builtinModules.includes(id) },
     },
-  })
+  }
 }
-main().catch(error => { console.error(error); process.exitCode = 1 })
+async function main() {
+  if (process.platform !== 'linux' && !process.argv.includes('--build-only')) {
+    throw Error('The real serial walkthrough requires Linux PTYs. Windows/macOS execution is unsupported; no substitute transport is used.')
+  }
+  const { build } = await import('vite')
+  await build(serialSmokeConfig())
+}
+module.exports = { serialSmokeConfig }
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1 })

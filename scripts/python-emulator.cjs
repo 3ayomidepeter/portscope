@@ -6,7 +6,7 @@ const path = require('node:path')
 const root = path.resolve(__dirname, '..')
 function pythonExecutable() {
   const executable = process.env.PORTSCOPE_TEST_PYTHON || path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-  if (!existsSync(executable)) throw Error('Python test environment missing. Create .venv and install emulator/requirements.txt, or set PORTSCOPE_TEST_PYTHON to a Python executable.')
+  if (!existsSync(executable)) throw Error(`Python test environment missing at ${executable}. Create .venv and install emulator/requirements.txt, or set PORTSCOPE_TEST_PYTHON to a Python executable.`)
   return executable
 }
 

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { createRequire } = require('node:module')
 const yaml = require('js-yaml')
 
 const root = __dirname
@@ -45,6 +46,59 @@ test('all existing workflow YAML still parses and retains platform jobs', () => 
   assert.deepEqual(packaging.jobs.package.strategy.matrix.include.map(row => row.name).sort(), ['linux-x64', 'mac-arm64', 'mac-x64', 'windows-x64'])
   const ci = yaml.load(read('.github/workflows/ci.yml'))
   assert.equal(ci.jobs.verify.strategy.matrix.os.length, 3)
+})
+
+test('Linux smoke inherits the repository virtual environment and validates it before Electron', () => {
+  const job = yaml.load(read('.github/workflows/serial-integration.yml')).jobs['virtual-serial']
+  assert.equal(job.defaults.run['working-directory'], '${{ github.workspace }}')
+  const steps = job.steps
+  const setup = steps.findIndex(step => step.uses === 'actions/setup-python@v5')
+  const environment = steps.findIndex(step => step.name === 'Create isolated Python environment')
+  const verify = steps.findIndex(step => step.name === 'Verify serial smoke Python environment')
+  const electron = steps.findIndex(step => step.run?.includes('xvfb-run -a npm run smoke:serial'))
+  assert.ok(setup >= 0 && environment > setup && verify > environment && electron > verify)
+  assert.equal(steps[setup].with['python-version'], '3.13')
+  assert.match(steps[environment].run, /python -m venv \.venv/)
+  assert.match(steps[environment].run, /\.venv\/bin\/python -m pip install -r emulator\/requirements\.txt/)
+  assert.ok(steps[environment].run.includes('echo "PORTSCOPE_TEST_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python" >> "$GITHUB_ENV"'))
+  assert.equal(steps[verify].shell, 'bash')
+  for (const command of ['set -euo pipefail', 'test -x "$PORTSCOPE_TEST_PYTHON"', '"$PORTSCOPE_TEST_PYTHON" --version', '"$PORTSCOPE_TEST_PYTHON" -c "import serial, pytest"']) {
+    assert.ok(steps[verify].run.includes(command), command)
+  }
+  assert.equal(steps[electron].run.trim(), 'set -o pipefail\nxvfb-run -a npm run smoke:serial 2>&1 | tee test-results/serial-integration/electron.log')
+  assert.equal(JSON.parse(read('package.json')).scripts['smoke:serial'], 'node scripts/build-serial-smoke.cjs && electron test-results/serial-integration/build/main.cjs')
+  for (const env of [job.env, steps[electron].env]) assert.ok(!env || !Object.hasOwn(env, 'PORTSCOPE_TEST_PYTHON'))
+})
+
+test('compiled Electron smoke keeps Python helpers external and resolves Python from their source directory', async t => {
+  const { build } = await import('vite')
+  const config = require('./scripts/build-serial-smoke.cjs').serialSmokeConfig()
+  const result = await build({ ...config, logLevel: 'silent', build: { ...config.build, write: false } })
+  const chunks = (Array.isArray(result) ? result : [result]).flatMap(output => output.output).filter(output => output.type === 'chunk')
+  assert.ok(chunks.length > 0)
+  for (const chunk of chunks) {
+    for (const id of Object.keys(chunk.modules)) assert.doesNotMatch(id, /python-(?:serial|emulator)\.cjs/, 'Python helper must not acquire the bundle __dirname')
+  }
+  const helper = chunks.flatMap(chunk => chunk.imports).find(id => /python-serial\.cjs$/.test(id))
+  assert.ok(helper, 'The real serial fixture helper must be a runtime external import')
+  assert.equal(path.resolve(config.build.outDir, helper), path.join(root, 'scripts/python-serial.cjs'))
+  const fromBundle = createRequire(path.join(config.build.outDir, 'main.cjs'))
+  assert.equal(typeof fromBundle(helper).startSerialFixture, 'function')
+  const fromSerial = createRequire(fromBundle.resolve(helper))
+  const { pythonExecutable } = fromSerial('./python-emulator.cjs')
+  const original = process.env.PORTSCOPE_TEST_PYTHON
+  t.after(() => { if (original === undefined) delete process.env.PORTSCOPE_TEST_PYTHON; else process.env.PORTSCOPE_TEST_PYTHON = original })
+
+  delete process.env.PORTSCOPE_TEST_PYTHON
+  const expected = path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
+  if (fs.existsSync(expected)) assert.equal(pythonExecutable(), expected)
+  else assert.throws(pythonExecutable, error => error.message.includes(`Python test environment missing at ${expected}.`))
+  // Path selection only: no executable, Python process or native port is opened.
+  process.env.PORTSCOPE_TEST_PYTHON = process.execPath
+  assert.equal(pythonExecutable(), process.execPath)
+  const missing = path.join(config.build.outDir, 'missing-venv', 'python')
+  process.env.PORTSCOPE_TEST_PYTHON = missing
+  assert.throws(pythonExecutable, error => error.message.includes(`Python test environment missing at ${missing}.`))
 })
 
 test('native serial configuration uses one isolated fork with no script or project overrides', async () => {
