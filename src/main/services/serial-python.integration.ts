@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { isMainThread, threadId } from 'node:worker_threads'
 import { assertOwnedEndpoint, startSerialFixture, type SerialFixture } from '../../../scripts/python-serial.cjs'
 import { createNativeSession, type NativeSerialSession } from '../../../scripts/serial-fixture'
 
@@ -15,6 +16,19 @@ async function waitFor(condition: () => boolean, label: string) {
 function assertHandlesClosed(value: NativeSerialSession) {
   for (const handle of value.handles) {
     expect(handle.isOpen).toBe(false)
+    expect(handle.opening).toBe(false)
+    expect(handle.closing).toBe(false)
+    const binding = handle.port
+    if (binding) {
+      expect(binding.isOpen).toBe(false)
+      expect(binding).toHaveProperty('fd', null)
+      expect(binding).toHaveProperty('poller')
+      if ('poller' in binding) {
+        // Linux binding.close() stops/destroys the native poller and cancels
+        // its waiters before its close promise (and stream callback) settles.
+        for (const event of ['readable', 'writable', 'disconnect']) expect(binding.poller.listenerCount(event)).toBe(0)
+      }
+    }
     expect(handle.listenerCount('data')).toBe(0)
     expect(handle.listenerCount('close')).toBe(0)
     expect(handle.listenerCount('error')).toBe(0)
@@ -37,15 +51,23 @@ afterEach(async context => {
   if (process.platform === 'linux' && evidence.length) {
     const directory = resolve('test-results/serial-integration'); mkdirSync(directory, { recursive: true })
     writeFileSync(resolve(directory, `${context.task.name.replace(/[^a-z0-9]+/gi, '-').slice(0, 100)}.json`), JSON.stringify({
-      test: context.task.name, runtime: process.versions, fixtures: evidence, cleanupErrors: errors.map(String),
+      test: context.task.name, runtime: process.versions, process: { pid: process.pid, isMainThread, threadId }, fixtures: evidence, cleanupErrors: errors.map(String),
     }, null, 2))
   }
   if (errors.length) throw new AggregateError(errors, 'Real virtual serial integration cleanup failed')
 })
 
+it('runs the native integration suite on the main thread of a forked process', () => {
+  expect(isMainThread).toBe(true)
+  expect(threadId).toBe(0)
+})
+
 // A Windows/macOS skip is explicit. Linux never substitutes sockets or mocks,
 // and missing Python, PySerial, native bindings or /proc ownership checks fail.
 describe.skipIf(process.platform !== 'linux')('real Linux PTY / PySerial / serialport integration', () => {
+  // Also guard filtered test runs that omit the standalone configuration test.
+  beforeAll(() => { expect(isMainThread, 'Native serial reads require the forks pool').toBe(true) })
+
   it('exchanges all seven commands through ConnectionManager, LineSession and native SerialTransport with exact byte counts', async () => {
     const python = await fixture(), value = session(python)
     const marker = `pty-${randomUUID()}-café`
@@ -63,6 +85,22 @@ describe.skipIf(process.platform !== 'linux')('real Linux PTY / PySerial / seria
     await waitFor(() => value.counters.txBytes === commands.reduce((total, command) => total + Buffer.byteLength(command + '\n'), 0), 'native write callbacks settle')
     expect(value.counters.rxBytes).toBe(replies.reduce((total, reply) => total + Buffer.byteLength(reply + '\n'), 0))
     await value.manager.disconnect(); assertHandlesClosed(value)
+  })
+
+  it('receives delayed PTY replies through the native poller across three clean connection cycles', async () => {
+    const python = await fixture(['--latency-ms', '200'])
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const value = session(python), command = `ECHO delayed-${cycle}-${randomUUID()}`
+      await value.manager.connect()
+      expect(value.handles[0].port?.isOpen).toBe(true)
+      expect((await value.manager.command(command)).reply).toBe(command)
+      expect(value.counters.rxChunks).toBeGreaterThan(0)
+      expect(value.counters.rxBytes).toBe(Buffer.byteLength(command + '\n'))
+      await waitFor(() => value.counters.txBytes === Buffer.byteLength(command + '\n'), 'delayed request native write callback settles')
+      await waitFor(() => python.events.some(event => event.command === command && event.reply === command), 'delayed reply originated in Python')
+      await value.manager.dispose()
+      assertHandlesClosed(value)
+    }
   })
 
   it('assembles UTF-8 fragmented responses and multiple serial write chunks without losing bytes', async () => {

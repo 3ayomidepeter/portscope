@@ -13,7 +13,7 @@
     "smoke:emulator": "electron-vite build && electron scripts/emulator-smoke.cjs",
     "test:emulator:python": "node scripts/run-python-tests.cjs",
     "test:emulator:integration": "vitest run --config vitest.emulator.config.ts",
-    "test:serial:integration": "vitest run --config vitest.serial.config.ts",
+    "test:serial:integration": "vitest run --config vitest.serial.config.mts",
     "test:serial:config": "node --test serial-integration.test.cjs scripts/python-serial.test.cjs",
     "smoke:serial": "node scripts/build-serial-smoke.cjs && electron test-results/serial-integration/build/main.cjs",
     "dev": "electron-vite dev",

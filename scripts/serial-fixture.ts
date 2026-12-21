@@ -1,6 +1,7 @@
 // Shared only by opt-in Linux integration tests and the separate Electron test
 // entry. No production entry imports this module or its native serial factory.
 import { SerialPort } from 'serialport'
+import { isMainThread } from 'node:worker_threads'
 import { assertOwnedEndpoint, type SerialFixture } from './python-serial.cjs'
 import { ConnectionManager } from '../src/main/services/connection-manager'
 import { SerialTransport } from '../src/main/services/transports'
@@ -8,6 +9,7 @@ import type { SerialHandle } from '../src/main/services/injected-serial'
 import type { ConnectionConfig } from '../src/shared/contracts/transport'
 
 export function createNativeSession(fixture: SerialFixture, timeoutMs = 2000) {
+  if (!isMainThread) throw new Error('Native serial fixtures require the process main thread; run Vitest with the forks pool')
   assertOwnedEndpoint(fixture, fixture.path)
   const counters = { txBytes: 0, rxBytes: 0, rxChunks: 0 }
   const handles: SerialPort[] = [], transports: SerialTransport[] = []

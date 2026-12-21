@@ -19,3 +19,5 @@ The starter uses main.cjs, preload.cjs, device.js, ui.js and index.html. Run npm
 ## Verification and handover
 
 Add regression coverage for each changed behavior. Run tests, type checks, build and desktop smoke checks as available. Update README.md with exact commands and limitations. Report files changed, commands and results, untested platforms and one manual check. Distinguish simulator, mocks, physical hardware, unsigned packages and verified signed builds. Keep the AI-assisted prototype disclosure accurate.
+
+Run native Linux serial integration with the dedicated [Vitest configuration](./vitest.serial.config.mts): one isolated fork, never worker threads. Delayed PTY reads exposed a native serialport poller/V8 locking crash in worker threads; preserve the main-thread guard and await native handle/poller cleanup before disposing the Python fixture. See [serial integration](./SERIAL_INTEGRATION.md) for reproduction and platform limits; do not change unrelated test pools to address this failure.

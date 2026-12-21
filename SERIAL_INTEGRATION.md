@@ -54,6 +54,10 @@ xvfb-run -a npm run smoke:serial
 
 The Python tests create/close their own PTYs. The TypeScript suite starts independent Python processes and exercises the real adapter with every protocol command, UTF-8 fragments, combined/multiple chunks, suppressed replies, late replies, cancellation, port closure, termination, reconnect, listener cleanup and byte totals. Linux runs must execute the real tests: missing PySerial, native bindings, PTY support or ownership evidence is a failure, not a mock fallback or skip.
 
+The dedicated [ESM Vitest configuration](./vitest.serial.config.mts) uses `pool: 'forks'`, one worker, no file parallelism, isolation and the Node environment. It does not inherit the other test configurations. Worker threads triggered a Linux native `Poller::onData` / `napi_open_handle_scope` V8 locking abort with delayed PTY replies in the reported Node 24 / SerialPort 13 reproduction. Both the suite and native fixture enforce `isMainThread`; do not override the pool with `threads`. The `.mts` extension explicitly selects ESM without changing the application's package module type. Configuration tests import the actual configuration and verify its npm/workflow entry points.
+
+All ten original Linux scenarios remain, plus a delayed-response regression performing three connection/read/disposal cycles through real native bindings. A separate main-thread assertion also runs on Windows. Native cleanup assertions run before fixture disposal: the stream must finish opening/closing, its binding must be closed with a null file descriptor, and stream/poller listeners must be cleared. The installed Linux binding stops and destroys its poller before resolving close; it exposes no separate destruction flag. Diagnostic JSON includes process ID, thread ID and `isMainThread` for runner evidence.
+
 `smoke:serial` builds only the isolated test entry and opens a sandboxed Electron fixture window. Its narrow preload/validated IPC accepts connect, disconnect, known commands and status, never a path. The walkthrough sends all seven commands via controls, confirms replies against Python traces, checks byte counts, stops Python, observes native loss in the window, starts a new fixture, reconnects and verifies orderly cleanup. This verifies the real Electron ABI and production communication classes, but **does not add physical serial controls to the normal React UI**. The usual built-in simulator/TCP UI walkthroughs remain separate.
 
 For an interactive Python-side fixture demonstration:
@@ -79,11 +83,11 @@ On failure, the job uploads `test-results/serial-integration/` under a unique ru
 
 Disconnect cancels pending requests and awaits the native close; the fixture awaits serial reader/writer tasks, closes PySerial, removes relay readiness callbacks, and closes all four PTY descriptors. Parent shutdown requests graceful child exit and waits for the actual exit code. EOF handles parent loss. The termination scenario sends SIGTERM only to the child it created; forced killing is not a substitute for cleanup success. RESET drains both directions before acknowledging a new generation.
 
-Windows can run protocol, configuration, adapter lifecycle and USB normalization tests. Its seven Python PTY cases and ten native serial integration cases explicitly skip; the Electron serial command reports Linux required. No genuine Linux serial exchange or Electron PTY walkthrough can be claimed from those Windows results. The integration entry can be compiled on Windows with `node scripts/build-serial-smoke.cjs --build-only` without opening a device.
+Windows can run protocol, configuration, adapter lifecycle and USB normalization tests. Its seven Python PTY cases and eleven native serial integration cases explicitly skip; the main-thread assertion executes, and the Electron serial command reports Linux required. No genuine Linux serial exchange or Electron PTY walkthrough can be claimed from those Windows results. The integration entry can be compiled on Windows with `node scripts/build-serial-smoke.cjs --build-only` without opening a device.
 
 This phase does not verify a physical UART, USB control transfer, serial electrical timing, Windows/macOS serial communication, modem commands or firmware transfer. The Samsung phone remains read-only. Passing the Linux job is required evidence before claiming the OS serial integration has actually executed.
 
-## Local verification record
+## Original Phase 9E local verification record
 
 Executed sequentially on Windows with Python 3.13.17, pytest 9.2.0 and PySerial 3.5. `pip check` reported no broken requirements. PySerial was already installed; this phase pins it in the requirements rather than upgrading npm dependencies.
 
