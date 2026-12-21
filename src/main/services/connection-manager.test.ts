@@ -60,4 +60,13 @@ describe('connection manager', () => {
       expect(transport.state).toBe('disconnected'); await manager.dispose()
     } finally { vi.useRealTimers() }
   })
+  it('rejects concurrent commands while preserving the original valid request and transport', async () => {
+    const transport = new MockSerialTransport(), manager = new ConnectionManager(() => transport)
+    await manager.connect()
+    const pending = manager.command('PING')
+    await expect(manager.command('VERSION')).rejects.toThrow('pending')
+    transport.receive(Buffer.from('PONG\n'))
+    expect((await pending).reply).toBe('PONG'); expect(manager.state).toBe('connected')
+    await manager.dispose()
+  })
 })

@@ -2,7 +2,7 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'dis
 export type Parity = 'none' | 'even' | 'odd' | 'mark' | 'space'
 export type LineEnding = 'none' | 'lf' | 'cr' | 'crlf'
 export interface ConnectionConfig { path: string; baudRate: number; dataBits: 5 | 6 | 7 | 8; stopBits: 1 | 2; parity: Parity; flowControl: 'none' | 'rtscts' | 'xonxoff'; lineEnding: LineEnding; timeoutMs: number }
-export interface DeviceInformation { name: string; transport: 'simulator' | 'serial' | 'mock'; path?: string }
+export interface DeviceInformation { name: string; transport: 'simulator' | 'serial' | 'mock' | 'tcp'; path?: string }
 export type TransportEvent = { type: 'data'; data: Uint8Array } | { type: 'state'; state: ConnectionState } | { type: 'error'; message: string }
 export interface Transport { readonly state: ConnectionState; connect(config: ConnectionConfig): Promise<void>; write(data: Uint8Array): Promise<void>; disconnect(): Promise<void>; subscribe(listener: (event: TransportEvent) => void): () => void }
 export function validateConfig(value: ConnectionConfig): string[] {
