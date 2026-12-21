@@ -14,7 +14,7 @@ export function createNativeSession(fixture: SerialFixture, timeoutMs = 2000) {
   const counters = { txBytes: 0, rxBytes: 0, rxChunks: 0 }
   const handles: SerialPort[] = [], transports: SerialTransport[] = []
   const configuration: ConnectionConfig = { path: fixture.path, baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none', lineEnding: 'lf', timeoutMs }
-  const manager = new ConnectionManager(() => {
+  const createTransport = () => {
     const transport = new SerialTransport(config => {
       assertOwnedEndpoint(fixture, config.path)
       // Actual @serialport/bindings-cpp selected by serialport. No binding
@@ -26,7 +26,8 @@ export function createNativeSession(fixture: SerialFixture, timeoutMs = 2000) {
     }, { onBytes: (direction, count) => { if (direction === 'tx') counters.txBytes += count; else { counters.rxBytes += count; counters.rxChunks++ } } })
     transports.push(transport)
     return transport
-  }, { config: () => ({ ...configuration }), label: 'Python virtual serial fixture', versionFromReply: reply => /^FW (\d+\.\d+\.\d+)$/.exec(reply)?.[1] })
-  return { manager, counters, handles, transports, configuration }
+  }
+  const manager = new ConnectionManager(createTransport, { config: () => ({ ...configuration }), label: 'Python virtual serial fixture', versionFromReply: reply => /^FW (\d+\.\d+\.\d+)$/.exec(reply)?.[1] })
+  return { manager, counters, handles, transports, configuration, createTransport }
 }
 export type NativeSerialSession = ReturnType<typeof createNativeSession>

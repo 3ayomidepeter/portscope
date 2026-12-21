@@ -27,9 +27,9 @@ function assertOwnedEndpoint(fixture, endpoint) {
 async function startSerialFixture({ args = [] } = {}) {
   if (process.platform !== 'linux') throw Error('Real virtual serial integration requires Linux PTYs')
   if (!Array.isArray(args) || !args.every(value => typeof value === 'string')) throw Error('Invalid virtual serial fixture arguments')
-  // Only fault controls are accepted by this wrapper; endpoint and ownership
+  // Only fault controls and emulator firmware storage are accepted; endpoint and ownership
   // arguments are generated here and cannot be replaced by test callers.
-  const allowed = new Set(['--latency-ms', '--fragment-size', '--fragment-delay-ms', '--fault'])
+  const allowed = new Set(['--latency-ms', '--fragment-size', '--fragment-delay-ms', '--fault', '--firmware-dir'])
   for (let index = 0; index < args.length; index += 2) {
     if (!allowed.has(args[index]) || index + 1 >= args.length || args[index + 1].startsWith('--')) throw Error('Unsupported virtual serial fixture argument')
   }

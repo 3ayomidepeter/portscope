@@ -84,6 +84,7 @@ def main() -> int:
     parser.add_argument("--idle-timeout", type=float, default=120.0, help="Seconds without a complete request")
     parser.add_argument("--control-stdin", action="store_true", help="Test harness: exit on SHUTDOWN or stdin EOF")
     parser.add_argument("--trace-requests", action="store_true", help="Development only: print request/reply payloads to stdout")
+    parser.add_argument("--firmware-dir", help="Explicit development-only inert firmware/checkpoint directory; disabled when omitted")
     arguments = parser.parse_args()
     try:
         config = EmulatorConfig(
@@ -91,12 +92,13 @@ def main() -> int:
             fragment_size=arguments.fragment_size, fragment_delay_ms=arguments.fragment_delay_ms,
             fault=arguments.fault, max_clients=arguments.max_clients,
             idle_timeout=arguments.idle_timeout,
+            firmware_dir=arguments.firmware_dir,
         )
     except ValueError as error:
         parser.error(str(error))
     try:
         asyncio.run(run(config, arguments.control_stdin, arguments.trace_requests))
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         print(json.dumps({"event": "error", "message": str(error)}), file=sys.stderr, flush=True)
         return 1
     except KeyboardInterrupt:

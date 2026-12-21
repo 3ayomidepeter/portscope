@@ -40,6 +40,11 @@ jobs:
           .venv/bin/python -m pytest emulator/tests -q --junitxml=test-results/serial-integration/python.xml 2>&1 | tee test-results/serial-integration/python.log
       - name: Check TypeScript
         run: npm run typecheck
+      - name: Binary firmware TCP acceptance
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:firmware:integration 2>&1 | tee test-results/serial-integration/firmware.log
       - name: Native serialport integration
         shell: bash
         run: |

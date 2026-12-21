@@ -122,3 +122,19 @@ test('serial testing remains opt-in and outside production packaging', () => {
     assert.doesNotMatch(read(filename), /serial-fixture|virtual.serial|serial-smoke|serial:fixture/)
   }
 })
+
+test('binary firmware acceptance preserves isolated forks and runs sequentially before native PTY coverage', async () => {
+  const config = (await import(pathToFileURL(path.join(root, 'vitest.firmware.config.mts')).href)).default
+  assert.equal(config.test.pool, 'forks')
+  assert.equal(config.test.maxWorkers, 1)
+  assert.equal(config.test.isolate, true)
+  assert.equal(config.test.fileParallelism, false)
+  assert.deepEqual(config.test.include, ['src/main/services/firmware-python.integration.ts'])
+  const pkg = JSON.parse(read('package.json'))
+  assert.equal(pkg.scripts['test:firmware:integration'], 'node scripts/build-firmware-test-client.cjs && vitest run --config vitest.firmware.config.mts')
+  const steps = yaml.load(read('.github/workflows/serial-integration.yml')).jobs['virtual-serial'].steps
+  const firmware = steps.findIndex(step => step.name === 'Binary firmware TCP acceptance')
+  const native = steps.findIndex(step => step.name === 'Native serialport integration')
+  assert.ok(firmware > 0 && native > firmware)
+  assert.equal(steps[firmware].run.trim(), 'set -o pipefail\nnpm run test:firmware:integration 2>&1 | tee test-results/serial-integration/firmware.log')
+})

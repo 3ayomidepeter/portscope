@@ -15,6 +15,8 @@
     "test:emulator:integration": "vitest run --config vitest.emulator.config.ts",
     "test:serial:integration": "vitest run --config vitest.serial.config.mts",
     "test:serial:config": "node --test serial-integration.test.cjs scripts/python-serial.test.cjs",
+    "test:firmware:integration": "node scripts/build-firmware-test-client.cjs && vitest run --config vitest.firmware.config.mts",
+    "firmware:fixtures": "node scripts/generate-firmware-fixtures.cjs",
     "smoke:serial": "node scripts/build-serial-smoke.cjs && electron test-results/serial-integration/build/main.cjs",
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",

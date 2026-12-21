@@ -19,6 +19,7 @@ class EmulatorConfig:
     max_clients: int = 8
     idle_timeout: float = 120.0
     write_timeout: float = 5.0
+    firmware_dir: str | None = None
 
     def __post_init__(self) -> None:
         bounds = {
@@ -34,6 +35,8 @@ class EmulatorConfig:
                 raise ValueError(f"{field} must be an integer from {minimum} to {maximum}")
         if self.fault not in ("none", "timeout", "disconnect", "invalid"):
             raise ValueError("fault must be none, timeout, disconnect or invalid")
+        if self.firmware_dir is not None and (type(self.firmware_dir) is not str or not self.firmware_dir or "\x00" in self.firmware_dir):
+            raise ValueError("firmware_dir must be an explicit local directory path")
         for field in ("idle_timeout", "write_timeout"):
             value = getattr(self, field)
             if isinstance(value, bool) or not isinstance(value, (int, float)):

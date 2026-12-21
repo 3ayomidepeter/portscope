@@ -3,21 +3,26 @@
 import json
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from .protocol import COMMANDS, Request
 
+if TYPE_CHECKING:
+    from .firmware import FirmwareStore
+
 
 class Device:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, firmware_store: "FirmwareStore | None" = None) -> None:
         self._clock = clock
         self._started_at = clock()
+        self.firmware_store = firmware_store
 
     @property
     def information(self) -> dict[str, str]:
         return {
             "name": "PortScope Test Device",
-            "id": "EMU-001",
-            "firmware": "1.0.0",
+            "id": self.firmware_store.state["deviceId"] if self.firmware_store else "EMU-001",
+            "firmware": self.firmware_store.state["firmwareVersion"] if self.firmware_store else "1.0.0",
             "hardware": "1.0",
             "state": "READY",
         }
@@ -27,7 +32,7 @@ class Device:
             case "PING":
                 return "PONG"
             case "VERSION":
-                return "FW 1.0.0"
+                return "FW " + self.information["firmware"]
             case "STATUS":
                 return "STATE READY"
             case "INFO":

@@ -9,11 +9,12 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 function controller({ platform = 'linux', manifest = value => value } = {}) {
-  let child, spawnCalls = 0, shutdowns = 0
+  let child, spawnCalls = 0, shutdowns = 0, spawnedArguments
   const source = readFileSync(path.join(__dirname, 'python-serial.cjs'), 'utf8')
   const module = { exports: {} }
   const spawn = (_executable, args) => {
     spawnCalls++
+    spawnedArguments = args
     child = new EventEmitter(); child.pid = 4242; child.exitCode = null; child.signalCode = null
     child.stdout = new PassThrough(); child.stderr = new PassThrough()
     child.stdin = new Writable({ write(chunk, _encoding, callback) {
@@ -45,7 +46,7 @@ function controller({ platform = 'linux', manifest = value => value } = {}) {
   vm.runInNewContext(source, { module, __dirname, process: { platform, env: {} }, setTimeout, clearTimeout,
     require: name => { if (!Object.hasOwn(injected, name)) throw Error(`Unexpected test require: ${name}`); return injected[name] },
   }, { filename: 'python-serial.cjs' })
-  return { api: module.exports, child: () => child, spawnCalls: () => spawnCalls, shutdowns: () => shutdowns }
+  return { api: module.exports, child: () => child, spawnCalls: () => spawnCalls, shutdowns: () => shutdowns, arguments: () => spawnedArguments }
 }
 
 test('virtual serial process helper rejects non-Linux and caller-supplied endpoint arguments before spawning', async () => {
@@ -88,4 +89,17 @@ test('oversized diagnostics after readiness cannot be silently ignored', async (
   value.child().stdout.write('x'.repeat(65537))
   await assert.rejects(fixture.stop(), /exceeded its bound/)
   assert.equal(value.shutdowns(), 1)
+})
+
+test('firmware storage option preserves generated serial endpoints and ownership validation', async () => {
+  const value = controller(), directory = '/workspace/test-results/generated-firmware'
+  const fixture = await value.api.startSerialFixture({ args: ['--firmware-dir', directory] })
+  const args = value.arguments()
+  assert.equal(args[args.indexOf('--firmware-dir') + 1], directory)
+  assert.equal(args[args.indexOf('-m') + 1], 'portscope_emulator.virtual_serial')
+  assert.ok(!args.includes('--path'))
+  assert.equal(fixture.path, '/dev/pts/12')
+  assert.doesNotThrow(() => value.api.assertOwnedEndpoint(fixture, fixture.path))
+  await fixture.stop()
+  assert.throws(() => value.api.assertOwnedEndpoint(fixture, fixture.path), /owned/i)
 })

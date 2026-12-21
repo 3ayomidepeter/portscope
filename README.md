@@ -2,6 +2,12 @@
 
 An AI-assisted Electron prototype for simulated device sessions, an independent Python emulator over localhost TCP, and read-only serial/USB discovery. Discovery never opens a port, claims a USB interface or sends device commands. Application updates have a real main-process provider, explicit download/cancellation controls and isolated local integration tests. Production downloads and installation remain disabled pending trusted signing and release infrastructure. Physical communication and USB control transfers remain unavailable.
 
+## Development emulator firmware transfers
+
+PortScope can stream real, inert binary firmware packages to the explicitly enabled independent Python emulator, verify their digests, simulate activation and resume interrupted transfers. Firmware transfer is development emulator functionality; it is disabled in packaged application builds and for physical devices. Checksums are integrity checks, not signatures. See [the binary protocol](./FIRMWARE_PROTOCOL.md), [recovery/testing instructions](./FIRMWARE_RECOVERY.md) and the [observed acceptance report](./PHASE_9FG_REPORT.md).
+
+Generate isolated fixtures with `npm run firmware:fixtures`; run the eight acceptance scenarios plus binary framing regressions with `npm run test:firmware:integration`. After `npm run build`, run `node scripts/firmware-smoke.cjs` for the actual Electron UI transfer/restart/recovery walkthrough. Linux-only native PTY firmware coverage remains in `npm run test:serial:integration`; Windows TCP results do not verify serial hardware. Generated packages, payloads and profiles remain under ignored `test-results/`.
+
 ## Run
 
 Use Node.js 24 and npm. In PowerShell, use `npm.cmd` in place of `npm` if script execution is restricted.
@@ -71,7 +77,7 @@ Phase 9D's focused implementation inventory and verification evidence are record
 
 On Linux, create `.venv`, install `emulator/requirements.txt`, then run `npm run test:emulator:python`, `npm run test:serial:integration` and `xvfb-run -a npm run smoke:serial` sequentially from the repository root. The [Linux virtual serial workflow](./.github/workflows/serial-integration.yml) configures Python 3.13, persists the absolute virtual-environment interpreter through `GITHUB_ENV`, checks its executability and `serial`/`pytest` imports before Electron, and preserves sandboxing. Locally, use `export PORTSCOPE_TEST_PYTHON="$PWD/.venv/bin/python"` to select that same interpreter explicitly. The native suite uses one isolated process via its [ESM Vitest configuration](./vitest.serial.config.mts), with a main-thread guard and delayed PTY regression; do not override it with a worker-thread pool. The separate Electron test window verifies native serial operation without introducing production serial controls. Test outputs stay under ignored `test-results/serial-integration/`, outside packaged application files.
 
-On Windows the PTY cases explicitly skip; that is not evidence of real serial execution. No Windows virtual drivers, physical COM communication, firmware operations or installer builds are involved. Serial timeout recovery requires resetting/replacing the controlled fixture before reopening: a protocol without request IDs cannot safely attribute delayed replies merely by reopening a port. See the integration guide for byte-counting semantics, cleanup and exact Linux commands.
+On Windows the PTY cases explicitly skip; that is not evidence of real serial execution. No Windows virtual drivers, physical COM communication, physical firmware operations or installer builds are involved. Text-command timeout recovery requires resetting/replacing the controlled fixture before reopening: the text protocol without request IDs cannot safely attribute delayed replies merely by reopening a port. The separate binary firmware protocol has correlated request IDs and persistent checkpoints. See the integration guide for byte-counting semantics, cleanup and exact Linux commands.
 
 ### Built-in simulator and hardware discovery
 

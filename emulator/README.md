@@ -2,6 +2,26 @@
 
 This independent Python application emulates **PortScope Test Device / EMU-001** over localhost TCP or an isolated Linux virtual serial fixture. Both transports use the same protocol, device state and fault processor. It does not import Electron, access USB, install drivers or execute received shell commands. The serial CLI allocates its own PTYs and accepts no physical device path. It is an AI-assisted development fixture, not physical-device validation.
 
+## Development firmware mode
+
+Firmware transfer is disabled unless the emulator is started with an explicit `--firmware-dir`. This mode stores **inert, unsigned development data**; it never executes a payload or flashes hardware. A persistent UUID replaces `EMU-001` in this mode, and VERSION/INFO report the persisted active emulated firmware version. Ordinary launches retain the existing stateless text behavior.
+
+From the repository root in PowerShell:
+
+```powershell
+Set-Location emulator
+..\.venv\Scripts\python.exe -m portscope_emulator.firmware_fixtures --output ../test-results/firmware/packages --size 262144
+..\.venv\Scripts\python.exe -m portscope_emulator --port 8765 --firmware-dir ../test-results/firmware/device --latency-ms 20
+```
+
+The generator creates `firmware-1.0.0.psfw`, `firmware-1.1.0.psfw`, `firmware-1.2.0.psfw`, `firmware-corrupted.psfw` and `firmware-incompatible.psfw`. Payloads contain deterministic binary test patterns, including NUL and framing-marker bytes. SHA-256 detects accidental or malicious corruption; it does **not** authenticate a publisher. Non-development modes and signature formats without implemented trust verification are rejected.
+
+TCP and the Linux PTY fixture multiplex the existing text protocol with bounded `PSFW` binary frames. Both accept `--firmware-dir`; `--latency-ms` and response fragmentation affect firmware acknowledgements as well as text replies. Use the **same directory** after restarting Python to recover its identity, confirmed offset and active version. Only one process can open a firmware directory at a time. Files use fixed names or validated digests: `state.json`, `pending.bin` and `active-<packageDigest>.bin`. Do not edit these files while the emulator is running.
+
+An acknowledgement follows a flushed payload write and atomic checkpoint persistence. Windows atomic replacement retries only access/sharing/lock errors (WinError 5, 32 and 33), at most six attempts with 310 ms total backoff; persistent failures propagate without advancing the confirmed offset or changing permissions. Interrupted transfers retain their checkpoint and leave the old active version intact. Resume requires the same device UUID, exact package digest, original manifest and chunk size. Duplicate chunks with identical bytes are idempotent; altered bytes, gaps and unexpected sequences are rejected. Cancel pauses the transfer, retaining its checkpoint. A different package cannot replace that checkpoint accidentally. To abandon a development fixture permanently, stop Python and explicitly choose a new empty firmware directory; that creates a new emulated device identity.
+
+Commit verifies both the payload SHA-256 and SHA-256 of the complete original package before atomically changing the active version. A repeated commit after a lost acknowledgement returns the same result. Startup verifies an existing active payload and fails closed if its persisted data is corrupt. See the repository [firmware protocol](../FIRMWARE_PROTOCOL.md) and [recovery guide](../FIRMWARE_RECOVERY.md) for framing, state transitions, end-to-end commands and limits. Python coverage can be run from the repository root with `.\.venv\Scripts\python.exe -m pytest emulator/tests/test_firmware.py -q`.
+
 ## Environment and launch
 
 Python 3.13 is the verified Windows development environment. TCP uses only the Python standard library. The serial backend uses PySerial 3.5; tests use pytest 9.2.0. Linux PTY execution requires Linux and is distinct from the verified Windows TCP workflow. From the repository root in PowerShell:

@@ -1,16 +1,19 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { isMainThread, threadId } from 'node:worker_threads'
 import { assertOwnedEndpoint, startSerialFixture, type SerialFixture } from '../../../scripts/python-serial.cjs'
 import { createNativeSession, type NativeSerialSession } from '../../../scripts/serial-fixture'
+import { generateFirmwareFixtures, sourceFirmwarePayload } from '../../../scripts/firmware-fixture'
+import { FirmwareTransferService } from './firmware-transfer'
 
 const fixtures: SerialFixture[] = [], sessions: NativeSerialSession[] = []
+const firmwareServices: FirmwareTransferService[] = []
 async function fixture(args: string[] = []) { const value = await startSerialFixture({ args }); fixtures.push(value); return value }
 function session(value: SerialFixture, timeoutMs = 2000) { const result = createNativeSession(value, timeoutMs); sessions.push(result); return result }
-async function waitFor(condition: () => boolean, label: string) {
-  const deadline = Date.now() + 5000
+async function waitFor(condition: () => boolean, label: string, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
   while (!condition()) { if (Date.now() >= deadline) throw Error(`Timed out: ${label}`); await new Promise(resolve => setTimeout(resolve, 10)) }
 }
 function assertHandlesClosed(value: NativeSerialSession) {
@@ -37,6 +40,7 @@ function assertHandlesClosed(value: NativeSerialSession) {
 afterEach(async context => {
   const errors: unknown[] = []
   const evidence = fixtures.map(value => value.diagnostics())
+  for (const value of firmwareServices.splice(0)) try { await value.dispose() } catch (error) { errors.push(error) }
   for (const value of sessions.splice(0)) {
     try { await value.manager.dispose(); assertHandlesClosed(value) } catch (error) { errors.push(error) }
   }
@@ -202,5 +206,39 @@ describe.skipIf(process.platform !== 'linux')('real Linux PTY / PySerial / seria
     expect(() => assertOwnedEndpoint(python, python.emulatorPath)).toThrow(/owned/i)
     await python.stop()
     expect(() => createNativeSession(python)).toThrow(/owned/i)
+  })
+
+  it('transfers real binary firmware over native PTYs and resumes after independent emulator termination', async () => {
+    const directory = resolve('test-results/serial-integration/firmware', randomUUID())
+    const packages = await generateFirmwareFixtures(resolve(directory, 'packages'))
+    let python = await fixture(['--firmware-dir', directory, '--latency-ms', '2']), native = session(python, 5000)
+    const firmware = new FirmwareTransferService({ enabled: true, createTransport: () => native.createTransport(), config: () => native.configuration,
+      journalPath: resolve(directory, 'client.json') })
+    firmwareServices.push(firmware)
+    await firmware.selectFile(packages.next); await firmware.start({ chunkSize: 4096 })
+    await waitFor(() => !firmware.isActive && ['completed', 'error', 'interrupted'].includes(firmware.snapshot().state), 'native binary firmware completion', 15000)
+    expect(firmware.snapshot(), firmware.snapshot().error).toMatchObject({ state: 'completed', confirmedBytes: 262144, progress: 100 })
+    expect(native.counters.rxChunks).toBeGreaterThan(0); expect(native.counters.txBytes).toBeGreaterThan(262144)
+    expect(firmware.snapshot().txBytes).toBe(native.counters.txBytes)
+    expect(firmware.snapshot().rxBytes).toBe(native.counters.rxBytes)
+    const firstDigest = firmware.snapshot().package!.packageDigest
+    expect(readFileSync(resolve(directory, `active-${firstDigest}.bin`)).equals(await sourceFirmwarePayload(packages.next))).toBe(true)
+    assertHandlesClosed(native)
+    await native.manager.connect(); expect((await native.manager.command('VERSION')).reply).toBe('FW 1.1.0'); await native.manager.disconnect()
+
+    await firmware.selectFile(packages.later); await firmware.start({ chunkSize: 4096 })
+    await waitFor(() => firmware.snapshot().state === 'transferring' && firmware.snapshot().progress >= 40 && firmware.snapshot().progress < 100, 'partial native firmware checkpoint')
+    expect(python.terminate()).toBe(true); expect((await python.exited).code).toBe(0)
+    await waitFor(() => !firmware.isActive && ['interrupted', 'error'].includes(firmware.snapshot().state), 'native port loss interrupts firmware')
+    assertHandlesClosed(native)
+    python = await fixture(['--firmware-dir', directory]); native = session(python, 5000)
+    await native.manager.connect(); expect((await native.manager.command('VERSION')).reply).toBe('FW 1.1.0'); await native.manager.disconnect()
+    await firmware.resume()
+    await waitFor(() => !firmware.isActive && ['completed', 'error', 'interrupted'].includes(firmware.snapshot().state), 'native resumed firmware completion', 15000)
+    expect(firmware.snapshot(), firmware.snapshot().error).toMatchObject({ state: 'completed', confirmedBytes: 262144 })
+    const finalDigest = firmware.snapshot().package!.packageDigest
+    expect(readFileSync(resolve(directory, `active-${finalDigest}.bin`)).equals(await sourceFirmwarePayload(packages.later))).toBe(true)
+    assertHandlesClosed(native)
+    await native.manager.connect(); expect((await native.manager.command('VERSION')).reply).toBe('FW 1.2.0'); await native.manager.disconnect()
   })
 })

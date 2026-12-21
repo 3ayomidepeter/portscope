@@ -5,13 +5,15 @@ from contextlib import suppress
 
 from .config import HOST, MAX_REQUEST_BYTES, EmulatorConfig
 from .device import Device
+from .firmware import FirmwareError, FirmwareStore, Multiplexer, process_frame
 from .processor import RequestProcessor, Trace
 
 
 class EmulatorServer:
     def __init__(self, config: EmulatorConfig, device: Device | None = None, trace: Trace | None = None) -> None:
         self.config = config
-        self.device = device or Device()
+        self.firmware = FirmwareStore(config.firmware_dir) if config.firmware_dir else None
+        self.device = device or Device(firmware_store=self.firmware)
         self._trace = trace
         self._processor = RequestProcessor(config, self.device, trace)
         self._server: asyncio.Server | None = None
@@ -37,10 +39,15 @@ class EmulatorServer:
     async def start(self) -> "EmulatorServer":
         if self._server is not None or self._closing:
             raise RuntimeError("This emulator server has already started or closed")
-        self._server = await asyncio.start_server(
-            self._accept, HOST, self.config.port,
-            limit=MAX_REQUEST_BYTES + 1, backlog=self.config.max_clients,
-        )
+        try:
+            self._server = await asyncio.start_server(
+                self._accept, HOST, self.config.port,
+                limit=MAX_REQUEST_BYTES + 1, backlog=self.config.max_clients,
+            )
+        except BaseException:
+            if self.firmware is not None:
+                self.firmware.close()
+            raise
         return self
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -53,22 +60,36 @@ class EmulatorServer:
         task.add_done_callback(self._tasks.discard)
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        decoder = Multiplexer()
+        owner = object()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.config.idle_timeout
         try:
             while not self._closing:
                 try:
-                    line = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=self.config.idle_timeout)
-                except asyncio.LimitOverrunError:
-                    await self._error(writer, "MESSAGE_TOO_LONG")
-                    break  # Do not retain or try to resynchronize an unbounded line.
-                except asyncio.IncompleteReadError as error:
-                    if error.partial:
-                        await self._error(writer, "MALFORMED_INPUT")
+                    chunk = await asyncio.wait_for(reader.read(4096), timeout=max(0, deadline - loop.time()))
+                    if not chunk:
+                        if decoder.pending:
+                            await self._error(writer, "MALFORMED_INPUT")
+                        break
+                    messages = decoder.feed(chunk)
+                except FirmwareError as error:
+                    await self._error(writer, error.code)
                     break
-                if not await self._processor.process(line[:-1], writer):
-                    break
+                for kind, request_id, body in messages:
+                    if kind:
+                        keep_open = await process_frame(self.firmware, kind, request_id, body, owner, writer, self.config)
+                    else:
+                        keep_open = await self._processor.process(body, writer)
+                    if not keep_open:
+                        return
+                    deadline = loop.time() + self.config.idle_timeout
         except (ConnectionError, OSError, TimeoutError):
             pass  # A disconnected/idle/non-reading client does not affect other sessions.
         finally:
+            if self.firmware is not None:
+                self.firmware.release(owner)
+            decoder.pending.clear()
             self._writers.discard(writer)
             writer.close()
             with suppress(ConnectionError, OSError, TimeoutError):
@@ -97,6 +118,8 @@ class EmulatorServer:
         if self._server is not None:
             # Modern asyncio waits for accepted connections too. Close clients first.
             await self._server.wait_closed()
+        if self.firmware is not None:
+            self.firmware.close()
 
     async def __aenter__(self) -> "EmulatorServer":
         return await self.start()

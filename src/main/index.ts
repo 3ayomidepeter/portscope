@@ -8,6 +8,9 @@ import { attachDeviceChangeListener } from './services/device-change-source'
 import { ConnectionManager } from './services/connection-manager'
 import { ExternalEmulatorService } from './services/external-emulator'
 import { registerExternalEmulatorIpc } from './ipc/external-emulator'
+import { FirmwareTransferService } from './services/firmware-transfer'
+import { TcpTransport } from './services/tcp-transport'
+import { registerFirmwareIpc } from './ipc/firmware'
 import type { SimulationSettings } from './services/transports'
 import { createUpdateController } from './services/update-provider-factory'
 import { registerUpdateIpc } from './ipc/updates'
@@ -18,7 +21,27 @@ function openWindow() {
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
   const manager = new ConnectionManager(), externalEmulator = new ExternalEmulatorService(), discovery = createHardwareDiscovery()
   const removeEmulatorIpc = registerExternalEmulatorIpc(ipcMain, win.webContents, externalEmulator)
-  const disposeSessions = () => { void manager.dispose().catch(() => {}); void externalEmulator.dispose().catch(() => {}) }
+  const firmware = new FirmwareTransferService({ enabled: !app.isPackaged,
+    journalPath: join(app.getPath('userData'), 'development-firmware-checkpoint.json'),
+    createTransport: () => new TcpTransport(externalEmulator.snapshot().port),
+    config: () => {
+      const emulator = externalEmulator.snapshot()
+      if (emulator.state !== 'connected') throw Error('Connect the external Python emulator before transferring firmware')
+      return { path: `127.0.0.1:${emulator.port}`, baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none', lineEnding: 'lf', timeoutMs: 5000 }
+    },
+  })
+  const removeFirmwareIpc = registerFirmwareIpc(ipcMain, win.webContents, firmware, async () => {
+    const result = await dialog.showOpenDialog(win, { title: 'Select development emulator firmware', properties: ['openFile'], filters: [{ name: 'PortScope development firmware', extensions: ['psfw'] }] })
+    return result.canceled ? undefined : result.filePaths[0]
+  })
+  const unsubscribeFirmwareConnection = externalEmulator.subscribe(snapshot => { if (snapshot.state !== 'connected' && firmware.isActive) void firmware.interrupt('External emulator connection lost or disconnected').catch(() => {}) })
+  let firmwareClosing = false
+  win.on('close', event => {
+    if (!firmware.isActive) return
+    event.preventDefault()
+    if (!firmwareClosing) { firmwareClosing = true; void firmware.dispose().catch(error => { console.error('Firmware shutdown cleanup failed', error) }).finally(() => win.close()) }
+  })
+  const disposeSessions = () => { void manager.dispose().catch(() => {}); void externalEmulator.dispose().catch(() => {}); void firmware.dispose().catch(() => {}) }
   app.once('will-quit', disposeSessions)
   const monitor = new DeviceMonitor(discovery, { subscribeChanges: listener => attachDeviceChangeListener(win, listener) })
   const removeDiscoveryIpc = registerDiscoveryIpc(ipcMain, win.webContents, async () => {
@@ -39,7 +62,7 @@ function openWindow() {
   }
   let distribution: unknown
   try { distribution = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).portscopeDistribution } catch { /* Unknown distributions use manual updates. */ }
-  const updates = createUpdateController({ packaged: app.isPackaged, version: app.getVersion(), platform: process.platform, arch: process.arch, distribution, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, appImage: !!process.env.APPIMAGE }, () => ['connecting', 'connected', 'disconnecting'].includes(manager.state) || externalEmulator.isActive, saveUpdatePreference, automaticChecks)
+  const updates = createUpdateController({ packaged: app.isPackaged, version: app.getVersion(), platform: process.platform, arch: process.arch, distribution, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, appImage: !!process.env.APPIMAGE }, () => ['connecting', 'connected', 'disconnecting'].includes(manager.state) || externalEmulator.isActive || firmware.isActive, saveUpdatePreference, automaticChecks)
   const removeUpdateIpc = registerUpdateIpc(ipcMain, win.webContents, updates, app.isPackaged, async () => {
     const result = await dialog.showMessageBox(win, { type: 'question', title: 'PortScope update', message: updates.status().simulated ? 'Confirm simulated restart? The application will remain open.' : 'Restart PortScope and install the verified update?', buttons: ['Cancel', 'Restart and install'], defaultId: 0, cancelId: 0, noLink: true })
     return result.response === 1
@@ -60,7 +83,7 @@ function openWindow() {
     if (event.senderFrame !== win.webContents.mainFrame || args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0])) throw Error('Invalid request')
     manager.configure(args[0] as SimulationSettings)
   })
-  win.on('closed', () => { unsubscribeState(); app.off('will-quit', disposeMonitoring); app.off('will-quit', disposeSessions); disposeMonitoring(); removeUpdateIpc(); updates.dispose(); removeEmulatorIpc(); disposeSessions(); for (const channel of ['device:action', 'simulator:command', 'simulator:settings']) ipcMain.removeHandler(channel) })
+  win.on('closed', () => { unsubscribeState(); unsubscribeFirmwareConnection(); removeFirmwareIpc(); app.off('will-quit', disposeMonitoring); app.off('will-quit', disposeSessions); disposeMonitoring(); removeUpdateIpc(); updates.dispose(); removeEmulatorIpc(); disposeSessions(); for (const channel of ['device:action', 'simulator:command', 'simulator:settings']) ipcMain.removeHandler(channel) })
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }

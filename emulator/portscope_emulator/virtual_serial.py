@@ -252,6 +252,7 @@ def main() -> int:
     parser.add_argument("--fragment-size", type=int, default=0)
     parser.add_argument("--fragment-delay-ms", type=int, default=0)
     parser.add_argument("--fault", choices=("none", "timeout", "disconnect", "invalid"), default="none")
+    parser.add_argument("--firmware-dir", help="Explicit development-only inert firmware/checkpoint directory; disabled when omitted")
     parser.add_argument("--baud-rate", type=int, default=115200)
     parser.add_argument("--data-bits", type=int, default=8)
     parser.add_argument("--stop-bits", type=float, default=1)
@@ -264,6 +265,7 @@ def main() -> int:
         config = EmulatorConfig(
             latency_ms=arguments.latency_ms, fragment_size=arguments.fragment_size,
             fragment_delay_ms=arguments.fragment_delay_ms, fault=arguments.fault,
+            firmware_dir=arguments.firmware_dir,
         )
         settings = SerialConfig(
             baud_rate=arguments.baud_rate, data_bits=arguments.data_bits,
@@ -273,7 +275,7 @@ def main() -> int:
         parser.error(str(error))
     try:
         asyncio.run(run(config, settings, arguments.token, arguments.control_stdin, arguments.trace_requests))
-    except (OSError, RuntimeError, ImportError) as error:
+    except (OSError, RuntimeError, ImportError, ValueError) as error:
         print(json.dumps({"event": "error", "message": str(error)}), file=sys.stderr, flush=True)
         return 1
     except KeyboardInterrupt:

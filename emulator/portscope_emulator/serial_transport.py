@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import MAX_REQUEST_BYTES, EmulatorConfig, SerialConfig
 from .device import Device
+from .firmware import FirmwareError, FirmwareStore, Multiplexer, process_frame
 from .processor import RequestProcessor, Trace
 
 
@@ -68,7 +69,8 @@ class SerialEmulator:
         self.path = path
         self.settings = settings
         self.config = config
-        self.device = device or Device()
+        self.firmware = FirmwareStore(config.firmware_dir) if config.firmware_dir else None
+        self.device = device or Device(firmware_store=self.firmware)
         self.trace = trace
         self._factory = serial_factory
         self._port: Any = None
@@ -98,13 +100,18 @@ class SerialEmulator:
         else:
             factory = self._factory
         parity = {"none": "N", "even": "E", "odd": "O", "mark": "M", "space": "S"}
-        self._port = factory(
-            port=self.path, baudrate=self.settings.baud_rate, bytesize=self.settings.data_bits,
-            stopbits=self.settings.stop_bits, parity=parity[self.settings.parity],
-            xonxoff=self.settings.flow_control == "xonxoff",
-            rtscts=self.settings.flow_control == "rtscts", dsrdtr=False,
-            timeout=0.05, write_timeout=self.config.write_timeout,
-        )
+        try:
+            self._port = factory(
+                port=self.path, baudrate=self.settings.baud_rate, bytesize=self.settings.data_bits,
+                stopbits=self.settings.stop_bits, parity=parity[self.settings.parity],
+                xonxoff=self.settings.flow_control == "xonxoff",
+                rtscts=self.settings.flow_control == "rtscts", dsrdtr=False,
+                timeout=0.05, write_timeout=self.config.write_timeout,
+            )
+        except BaseException:
+            if self.firmware is not None:
+                self.firmware.close()
+            raise
         self._writer = SerialWriter(self._port, self.trace)
         self._task = asyncio.create_task(self._serve(), name="portscope-serial-emulator")
         return self
@@ -131,28 +138,35 @@ class SerialEmulator:
     async def _serve(self) -> None:
         assert self._writer is not None
         processor = RequestProcessor(self.config, self.device, self.trace)
-        pending = bytearray()
+        decoder = Multiplexer()
+        owner = object()
         try:
             while not self._closing and not self._writer.closed:
                 chunk = await self._read()
                 if not chunk:
                     continue
-                pending.extend(chunk)
-                while b"\n" in pending:
-                    line, _, remaining = pending.partition(b"\n")
-                    pending[:] = remaining
-                    if not await processor.process(bytes(line), self._writer):
-                        return
-                if len(pending) > MAX_REQUEST_BYTES:
-                    await processor.error(self._writer, "MESSAGE_TOO_LONG")
+                try:
+                    messages = decoder.feed(chunk)
+                except FirmwareError as error:
+                    await processor.error(self._writer, error.code)
                     return
+                for kind, request_id, body in messages:
+                    if kind:
+                        keep_open = await process_frame(self.firmware, kind, request_id, body, owner, self._writer, self.config)
+                    else:
+                        keep_open = await processor.process(body, self._writer)
+                    if not keep_open:
+                        return
         except (OSError, ConnectionError, TimeoutError) as error:
             if not self._closing:
                 self.error = str(error)
                 if self.trace is not None:
                     self.trace({"event": "serial-error", "message": self.error})
         finally:
-            pending.clear()
+            decoder.pending.clear()
+            if self.firmware is not None:
+                self.firmware.release(owner)
+                self.firmware.close()
             self._writer.close()
             self._port.close()
 
@@ -176,6 +190,8 @@ class SerialEmulator:
                 self._port.close()
             except BaseException as error:
                 errors.append(error)
+        if self.firmware is not None:
+            self.firmware.close()
         if errors:
             raise BaseExceptionGroup("Serial emulator cleanup failed", errors)
 
