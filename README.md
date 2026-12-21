@@ -40,6 +40,8 @@ npm run dist:appimage # AppImage only
 
 The browser preview is labeled Simulator and cannot discover hardware. The Electron smoke test needs a desktop session and attempts real port enumeration; a retryable discovery failure is reported separately. No test opens physical ports.
 
+For focused signing-fixture regressions, run `node --test mac-release.test.cjs signing-validation.test.cjs signing-lab.test.cjs`. The fixtures canonicalize only their trusted temporary root before creating artifacts, handling Windows short-name and macOS `/var` aliases. Production artifact validators still reject links and linked parents. The regression uses a real temporary junction/symlink with mocked signing tools; it does not establish actual code-signing or notarization success. Confirm cross-platform results by rerunning the existing GitHub Actions CI matrix.
+
 See [PACKAGING.md](./PACKAGING.md) for platform prerequisites, `npm run smoke:packaged`, SHA-256 checks, installation and signing prerequisites. See [CI_CD.md](./CI_CD.md) for workflow triggers and artifacts. Preview artifacts are unsigned and are not published. The repository owner reported successful earlier Package previews jobs on Windows x64, Ubuntu x64, macOS Intel x64 and macOS Apple Silicon arm64. Current local verification results are recorded in [RELEASE_READINESS.md](./RELEASE_READINESS.md); [PHASE_7_REPORT.md](./PHASE_7_REPORT.md) retains the historical Phase 7 evidence. This revision has not been run in GitHub Actions or on native macOS/Linux hosts during this task.
 
 ## Architecture

@@ -3,12 +3,13 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { testTempRoot } = require('./scripts/test-temp.cjs')
 const { validateState, labConfiguration, LAB_FEED, LAB_ID } = require('./scripts/signing-lab.cjs')
 const { configSource, validateLabUpdateConfig, windowsCodeFiles, validateLabCredentials } = require('./scripts/signing-lab-build.cjs')
 const { scenarios, validateManifest, validateReleaseDirectory, startLabServer } = require('./scripts/signing-lab-server.cjs')
 
 function fixture() {
-  const directory = path.join(os.tmpdir(), 'portscope-lab-configuration-only')
+  const directory = path.join(testTempRoot(), 'portscope-lab-configuration-only')
   const id = 'a'.repeat(32)
   return { kind: 'DISPOSABLE-VM-ONLY', id, computerName: os.hostname(), directory, pfxPath: path.join(directory, 'development-only.pfx'), publisher: `PortScope Development Only ${id}`, thumbprint: 'B'.repeat(40), certificateSha256: 'C'.repeat(64), expiresAt: new Date(Date.now() + 86400000).toISOString() }
 }
@@ -49,7 +50,7 @@ test('installed electron-builder accepts the isolated lab signing configuration 
   const builderRequire = createRequire(require.resolve('electron-builder'))
   const { getConfig, validateConfiguration } = builderRequire('app-builder-lib/out/util/config/config')
   const configuration = labConfiguration(fixture(), '0.1.1', path.join(__dirname, 'release/signing-lab/configuration-only'), path.join(__dirname, 'release/signing-lab/configuration-only/out'))
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-lab-builder-config-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-lab-builder-config-'))
   try {
     const file = path.join(directory, 'builder.lab.json')
     fs.writeFileSync(file, JSON.stringify(configuration))
@@ -65,7 +66,7 @@ test('installed electron-builder accepts the isolated lab signing configuration 
 })
 
 test('only the explicit lab config aliases the main provider and embeds public certificate identity', () => {
-  const state = fixture(), source = configSource(state, path.join(os.tmpdir(), 'lab-out'))
+  const state = fixture(), source = configSource(state, path.join(testTempRoot(), 'lab-out'))
   assert.match(source, /signing-lab-provider\.ts/)
   assert.match(source, /signing-lab-entry\.ts/)
   assert.ok(source.includes(state.certificateSha256))
@@ -80,7 +81,7 @@ test('only the explicit lab config aliases the main provider and embeds public c
 
 test('generated lab updater config requires publisher authentication and inventories native code for verification', () => {
   const yaml = require('js-yaml'), state = fixture()
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-lab-config-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-lab-config-'))
   try {
     const config = path.join(directory, 'app-update.yml')
     const valid = { provider: 'generic', url: LAB_FEED, channel: 'latest', publisherName: [state.publisher] }
@@ -124,7 +125,7 @@ test('VM operations demand explicit machine acknowledgement and never touch Loca
 
 test('lab server exposes fixed scenarios and rejects incomplete manifests and escaped releases', () => {
   assert.deepEqual([...scenarios], ['good', 'equal', 'older', 'missing', 'malformed', 'corrupt', 'interrupted', 'slow'])
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-lab-test-'))
+  const root = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-lab-test-'))
   try {
     const directory = path.join(root, 'release', 'signing-lab', 'run-test')
     fs.mkdirSync(directory, { recursive: true })
@@ -140,7 +141,7 @@ test('lab server exposes fixed scenarios and rejects incomplete manifests and es
 test('fixed lab feed serves real fixture bytes, corruption and metadata failures without changing files', async () => {
   const { createHash } = require('node:crypto')
   const yaml = require('js-yaml')
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-lab-http-'))
+  const root = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-lab-http-'))
   const directory = path.join(root, 'release', 'signing-lab', 'run-test', '0.1.1')
   fs.mkdirSync(directory, { recursive: true })
   const payload = Buffer.from('unit test artifact bytes; not a signed installer')

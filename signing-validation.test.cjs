@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const os = require('node:os')
+const { testTempRoot } = require('./scripts/test-temp.cjs')
 const { X509Certificate, createHash } = require('node:crypto')
 const { rootCertificates } = require('node:tls')
 const { verifyWindowsFiles, validateWindowsEvidence, verifyMacApplication, verifyMacDmg } = require('./scripts/verify-signatures.cjs')
@@ -28,7 +28,7 @@ function evidence(file, data = 'mock executable') {
   }
 }
 async function fixture(t) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'portscope-signature-test-'))
+  const directory = await fs.mkdtemp(path.join(testTempRoot(), 'portscope-signature-test-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
   const file = path.join(directory, "installer ';literal'.exe")
   await fs.writeFile(file, 'mock executable')
@@ -150,4 +150,62 @@ test('macOS DMG verification requires notarized expected publisher and does not 
   assert.ok(calls.some(call => call.command === '/usr/sbin/spctl' && call.args.includes('context:primary-signature')))
   assert.ok(calls.every(call => !call.args.includes('--sign') && !call.args.includes('staple')))
   await assert.rejects(verifyMacDmg(dmg, { teamId: 'ABCD123456' }, { platform: 'darwin', run: macRunner({ noStaple: true }) }), /stapled/)
+})
+
+test('trusted temporary aliases create canonical fixtures without allowing linked artifact paths', async t => {
+  const os = require('node:os')
+  const { notarizeDmgArtifact } = require('./scripts/notarize-dmg.cjs')
+  const { validateLabUpdateConfig } = require('./scripts/signing-lab-build.cjs')
+  const { LAB_FEED } = require('./scripts/signing-lab.cjs')
+  const { directory: root } = await fixture(t)
+  const target = path.join(root, 'actual temporary directory')
+  const alias = path.join(root, 'temporary-alias')
+  await fs.mkdir(target)
+  // Directory junctions work without symlink privileges on Windows. On macOS
+  // this mirrors /var -> /private/var. Both must normalize at the fixture root,
+  // never at the production artifact-validation boundary.
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+  await fs.symlink(target, alias, linkType)
+  assert.notEqual(alias, await fs.realpath(alias))
+  t.mock.method(os, 'tmpdir', () => alias)
+  const { directory, file } = await fixture(t)
+  assert.equal(path.dirname(directory), target)
+  assert.equal(directory, await fs.realpath(directory))
+
+  const app = path.join(directory, 'PortScope.app')
+  const dmg = path.join(directory, 'PortScope.dmg')
+  const config = path.join(directory, 'app-update.yml')
+  await fs.mkdir(app)
+  await fs.writeFile(dmg, 'mock disk image')
+  await fs.writeFile(config, JSON.stringify({ provider: 'generic', url: LAB_FEED, channel: 'latest', publisherName: [policy.publisher] }))
+  const windows = { platform: 'win32', run: async () => ({ stdout: JSON.stringify(evidence(file)) }) }
+  const mac = { platform: 'darwin', run: macRunner() }
+  const macPolicy = { teamId: 'ABCD123456' }
+  const dmgEvent = actual => ({ file: actual, target: { name: 'dmg', outDir: path.dirname(actual) }, packager: {} })
+  let notarized = 0
+  const hook = { platform: 'darwin', env: { APPLE_ID: 'test@example.invalid', APPLE_APP_SPECIFIC_PASSWORD: 'test-only', APPLE_TEAM_ID: macPolicy.teamId },
+    notarize: async () => { notarized++ }, createBlockmap: async () => ({ sha512: 'mock-final-hash', size: 15 }) }
+  assert.equal((await verifyWindowsFiles([file], policy, windows)).length, 1)
+  assert.equal((await verifyMacApplication(app, macPolicy, mac)).stapled, true)
+  assert.equal((await verifyMacDmg(dmg, macPolicy, mac)).stapled, true)
+  assert.equal(validateLabUpdateConfig(config, policy).publisherName[0], policy.publisher)
+  await notarizeDmgArtifact(dmgEvent(dmg), hook)
+  assert.equal(notarized, 1)
+
+  // The exact same fixtures supplied through the alias remain invalid.
+  // Also introduce a new linked parent AFTER canonical fixture creation.
+  const linkedParent = path.join(root, 'linked-artifacts')
+  await fs.symlink(directory, linkedParent, linkType)
+  const unexpectedRunner = async () => { assert.fail('Linked artifacts must be rejected before any verification tool executes') }
+  for (const linkedDirectory of [path.join(alias, path.basename(directory)), linkedParent]) {
+    await assert.rejects(verifyWindowsFiles([path.join(linkedDirectory, path.basename(file))], policy, { ...windows, run: unexpectedRunner }), /link or junction/)
+    await assert.rejects(verifyMacDmg(path.join(linkedDirectory, 'PortScope.dmg'), macPolicy, { ...mac, run: unexpectedRunner }), /link or junction/)
+    await assert.rejects(verifyMacApplication(path.join(linkedDirectory, 'PortScope.app'), macPolicy, { ...mac, run: unexpectedRunner }), /linked parents/)
+    assert.throws(() => validateLabUpdateConfig(path.join(linkedDirectory, 'app-update.yml'), policy), /regular file/)
+    await assert.rejects(notarizeDmgArtifact(dmgEvent(path.join(linkedDirectory, 'PortScope.dmg')), { ...hook, notarize: unexpectedRunner }), /linked parents/)
+  }
+  const linkedApp = path.join(root, 'Linked.app')
+  await fs.symlink(app, linkedApp, linkType)
+  await assert.rejects(verifyMacApplication(linkedApp, macPolicy, { ...mac, run: unexpectedRunner }), /real directory/)
+  assert.equal(notarized, 1)
 })

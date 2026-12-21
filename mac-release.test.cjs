@@ -1,14 +1,14 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
+const { testTempRoot } = require('./scripts/test-temp.cjs')
 const { createHash } = require('node:crypto')
 const { notarizeDmgArtifact, notarizationCredentials } = require('./scripts/notarize-dmg.cjs')
 const account = { APPLE_ID: 'test@example.invalid', APPLE_APP_SPECIFIC_PASSWORD: 'test-only', APPLE_TEAM_ID: 'ABCDEFGHIJ' }
 
 test('DMG hook notarizes and staples before regenerating metadata from final bytes', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-dmg-test-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-dmg-test-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const file = path.join(directory, 'PortScope-0.1.0-mac-arm64.dmg')
   fs.writeFileSync(file, 'original signed DMG')
@@ -41,7 +41,7 @@ test('DMG hook notarizes and staples before regenerating metadata from final byt
 })
 
 test('DMG hook propagates notarization failure without publishing stale update hashes', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portscope-dmg-test-'))
+  const directory = fs.mkdtempSync(path.join(testTempRoot(), 'portscope-dmg-test-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const file = path.join(directory, 'PortScope-0.1.0-mac-x64.dmg')
   fs.writeFileSync(file, 'signed fixture')
